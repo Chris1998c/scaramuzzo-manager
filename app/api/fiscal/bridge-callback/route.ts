@@ -5,6 +5,11 @@ import {
   buildFinalizeResult,
   readBridgeIdFromCallback,
 } from "@/lib/fiscal/buildFinalizeResult";
+import {
+  authenticateBridgeBearer,
+  resolveBridgeTokenFromRequest,
+} from "@/lib/bridge/auth";
+import { finalizeBridgeFiscalJob } from "@/lib/bridge/bridgeFiscalJobs";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
 export const runtime = "nodejs";
@@ -61,18 +66,6 @@ function readSecret(req: Request): string | null {
 }
 
 export async function POST(req: Request) {
-  const expected = process.env.FISCAL_BRIDGE_CALLBACK_SECRET?.trim();
-  if (!expected) {
-    return NextResponse.json(
-      { error: "Callback non configurato (FISCAL_BRIDGE_CALLBACK_SECRET)" },
-      { status: 503 },
-    );
-  }
-
-  if (readSecret(req) !== expected) {
-    return NextResponse.json({ error: "Non autorizzato" }, { status: 401 });
-  }
-
   const body = (await req.json().catch(() => null)) as Record<
     string,
     unknown
@@ -97,6 +90,62 @@ export async function POST(req: Request) {
     );
   }
 
+  const callbackError =
+    typeof body?.error_message === "string"
+      ? body.error_message
+      : typeof body?.error === "string"
+        ? body.error
+        : null;
+
+  const bridgeToken = resolveBridgeTokenFromRequest(req);
+  if (bridgeToken) {
+    const auth = await authenticateBridgeBearer(bridgeToken);
+    if (!auth.ok) {
+      return NextResponse.json({ ok: false, error: auth.error }, { status: auth.status });
+    }
+
+    const result = await finalizeBridgeFiscalJob(auth.auth, {
+      job_id: jobId,
+      success: ok,
+      error_message: callbackError,
+      response_xml:
+        typeof body?.response_xml === "string"
+          ? body.response_xml
+          : typeof body?.responseXml === "string"
+            ? body.responseXml
+            : null,
+      result_input: body,
+    });
+
+    if (!result.ok) {
+      return NextResponse.json({ ok: false, error: result.error }, { status: result.status });
+    }
+
+    return NextResponse.json(
+      {
+        ok: true,
+        already_finalized: result.already_finalized,
+        sale_updated: result.sale_updated,
+        new_job_status: result.new_job_status,
+        new_sale_status: result.new_sale_status,
+        ...(result.skipped ? { skipped: result.skipped } : {}),
+      },
+      { status: 200 },
+    );
+  }
+
+  const expected = process.env.FISCAL_BRIDGE_CALLBACK_SECRET?.trim();
+  if (!expected) {
+    return NextResponse.json(
+      { error: "Callback non configurato (FISCAL_BRIDGE_CALLBACK_SECRET)" },
+      { status: 503 },
+    );
+  }
+
+  if (readSecret(req) !== expected) {
+    return NextResponse.json({ error: "Non autorizzato" }, { status: 401 });
+  }
+
   const { data: job, error: jobErr } = await supabaseAdmin
     .from("fiscal_print_jobs")
     .select("id, salon_id, kind, payload, status")
@@ -108,12 +157,6 @@ export async function POST(req: Request) {
   }
 
   const row = job as JobRow;
-  const callbackError =
-    typeof body?.error_message === "string"
-      ? body.error_message
-      : typeof body?.error === "string"
-        ? body.error
-        : null;
 
   const pResult = buildFinalizeResult(body);
   const pBridgeId = readBridgeIdFromCallback(body, req.headers);

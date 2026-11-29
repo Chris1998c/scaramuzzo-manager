@@ -15,6 +15,36 @@ function dockerPsql(container: string, sql: string): string {
   ).trim();
 }
 
+
+function waitForPostgres(container: string): void {
+  let lastError = "";
+  for (let i = 0; i < 30; i++) {
+    try {
+      execFileSync(
+        "docker",
+        ["exec", "-i", container, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-t", "-A"],
+        { input: "SELECT 1;", encoding: "utf8", maxBuffer: 1024 * 1024 },
+      );
+      return;
+    } catch (e) {
+      const err = e as { stderr?: string; stdout?: string; message?: string };
+      lastError = `${err.stderr ?? ""}
+${err.stdout ?? ""}
+${err.message ?? ""}`.trim();
+      execFileSync("sleep", ["1"]);
+    }
+  }
+
+  const logs = execFileSync("docker", ["logs", container], {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  throw new Error(`Postgres not reachable in container ${container}
+${lastError}
+${logs}`);
+}
+
 describe("stock e2e consistency (isolated Postgres)", () => {
   it(
     "carico/scarico/transfer/sale/retry/void cancel/void reverse",
@@ -47,6 +77,7 @@ describe("stock e2e consistency (isolated Postgres)", () => {
           }
         }
         expect(ready).toBe(true);
+        waitForPostgres(name);
 
         dockerPsql(
           name,

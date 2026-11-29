@@ -166,6 +166,7 @@ export async function finalizeBridgeFiscalJob(
     error_message?: string | null;
     response_xml?: string | null;
     reconcile?: boolean;
+    result_input?: Record<string, unknown> | null;
   },
 ): Promise<
   | {
@@ -210,12 +211,14 @@ export async function finalizeBridgeFiscalJob(
       : `${prefix} Verificare documento sulla stampante prima di retry.`;
   }
 
-  const pResult = buildFinalizeResult({
-    response_xml: body.response_xml,
-    responseXml: body.response_xml,
-    success: body.success,
-    error_message: errorMessage,
-  });
+  const pResult = body.result_input
+    ? buildFinalizeResult(body.result_input)
+    : buildFinalizeResult({
+        response_xml: body.response_xml,
+        responseXml: body.response_xml,
+        success: body.success,
+        error_message: errorMessage,
+      });
 
   const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
     "finalize_fiscal_job_atomic",

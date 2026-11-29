@@ -2,7 +2,6 @@ import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { syncAppointmentHeaderFromDb } from "@/lib/agenda/agendaContract";
 import {
   assertStaffBelongsToSalon,
   resolveAgendaServiceLines,
@@ -24,6 +23,7 @@ import {
   buildCustomerBookingLines,
   totalDurationMinutesFromLines,
 } from "@/lib/customer-app/buildCustomerBookingLines";
+import { createAppointmentWithServicesAtomic } from "@/lib/agenda/createAppointmentWithServicesAtomic";
 import {
   agendaVisibilityBypassIdsForCustomerComposition,
   fetchCustomerAppCompositionCatalog,
@@ -177,112 +177,63 @@ export async function createCustomerAppBooking(
     builtLines[0].start_time,
     totalDurationMinutesFromLines(builtLines),
   );
-
-  let appointmentIdCreated: number | null = null;
-
-  try {
-    const { data: appData, error: appErr } = await admin
-      .from("appointments")
-      .insert({
-        salon_id: salonId,
-        customer_id: customerId,
-        staff_id: staffId,
-        start_time: snappedStart,
-        end_time: headerEndTime,
-        status: "scheduled",
-        source: "customer_app",
-        notes,
-      })
-      .select("id, status, source")
-      .single();
-
-    if (appErr) {
-      throw new Error(appErr.message);
-    }
-
-    const appointmentId = Number((appData as { id?: unknown })?.id);
-    if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
-      throw new Error("Creazione appuntamento fallita");
-    }
-    appointmentIdCreated = appointmentId;
-
-    const serviceDtos: CustomerAppBookingServiceDto[] = [];
-    const companionIdSet = new Set(normalized.companionIds);
-
-    for (const built of builtLines) {
-      const { error: lineErr } = await admin.from("appointment_services").insert({
-        appointment_id: appointmentId,
-        service_id: built.service_id,
-        staff_id: built.staff_id,
-        start_time: built.start_time,
-        duration_minutes: built.duration_minutes,
-        duration_active: built.duration_active,
-        duration_processing: built.duration_processing,
-        need_processing: built.need_processing,
-        price: built.price,
-        vat_rate: built.vat_rate,
-        is_customer_composition_companion: companionIdSet.has(built.service_id),
-      });
-
-      if (lineErr) {
-        if (isStaffSlotConflictFromDbError(lineErr)) {
-          throw new CustomerAppBookingConflictError(STAFF_SLOT_CONFLICT_MESSAGE);
-        }
-        throw new Error(lineErr.message);
-      }
-
-      serviceDtos.push({
-        service_id: built.service_id,
-        staff_id: built.staff_id,
-        start_time: built.start_time,
-        end_time: built.end_time,
-        duration: built.duration_minutes,
-        price: built.price,
-      });
-    }
-
-    const synced = await syncAppointmentHeaderFromDb(admin, appointmentId);
-    if (!synced.ok) throw synced.error;
-
-    const { data: headerRow } = await admin
-      .from("appointments")
-      .select("start_time, end_time, status, source, notes")
-      .eq("id", appointmentId)
-      .maybeSingle();
-
-    return {
-      id: appointmentId,
+  const companionIdSet = new Set(normalized.companionIds);
+  const created = await createAppointmentWithServicesAtomic(admin, {
+    header: {
       salon_id: salonId,
-      start_time: String(headerRow?.start_time ?? snappedStart),
-      end_time: String(headerRow?.end_time ?? headerEndTime),
-      status: String(headerRow?.status ?? "scheduled"),
+      customer_id: customerId,
+      staff_id: staffId,
+      start_time: snappedStart,
+      end_time: headerEndTime,
+      status: "scheduled",
       source: "customer_app",
-      notes: headerRow?.notes != null ? String(headerRow.notes) : notes,
-      services: serviceDtos,
-    };
-  } catch (e) {
-    if (appointmentIdCreated != null) {
-      const { error: linesCleanupErr } = await admin
-        .from("appointment_services")
-        .delete()
-        .eq("appointment_id", appointmentIdCreated);
-      if (linesCleanupErr) {
-        console.error(
-          "createCustomerAppBooking cleanup lines:",
-          linesCleanupErr.message,
-        );
-      }
-      const { error: headerCleanupErr } = await admin
-        .from("appointments")
-        .delete()
-        .eq("id", appointmentIdCreated);
-      if (headerCleanupErr) {
-        console.error(
-          "createCustomerAppBooking cleanup header:",
-          headerCleanupErr.message,
-        );
-      }
+      notes,
+    },
+    lines: builtLines.map((built) => ({
+      service_id: built.service_id,
+      staff_id: built.staff_id,
+      start_time: built.start_time,
+      duration_minutes: built.duration_minutes,
+      duration_active: built.duration_active,
+      duration_processing: built.duration_processing,
+      need_processing: built.need_processing,
+      price: built.price,
+      vat_rate: built.vat_rate,
+      is_customer_composition_companion: companionIdSet.has(built.service_id),
+    })),
+  });
+  if (!created.ok) {
+    if (isStaffSlotConflictFromDbError(created.error)) {
+      throw new CustomerAppBookingConflictError(STAFF_SLOT_CONFLICT_MESSAGE);
     }
-    throw e;
+    throw created.error;
   }
+
+  const appointmentId = created.appointmentId;
+  const { data: headerRow, error: headerErr } = await admin
+    .from("appointments")
+    .select("start_time, end_time, status, source, notes")
+    .eq("id", appointmentId)
+    .maybeSingle();
+  if (headerErr) {
+    throw new Error(headerErr.message);
+  }
+
+  return {
+    id: appointmentId,
+    salon_id: salonId,
+    start_time: String(headerRow?.start_time ?? snappedStart),
+    end_time: String(headerRow?.end_time ?? headerEndTime),
+    status: String(headerRow?.status ?? "scheduled"),
+    source: "customer_app",
+    notes: headerRow?.notes != null ? String(headerRow.notes) : notes,
+    services: builtLines.map((built) => ({
+      service_id: built.service_id,
+      staff_id: built.staff_id,
+      start_time: built.start_time,
+      end_time: built.end_time,
+      duration: built.duration_minutes,
+      price: built.price,
+    })),
+  };
 }

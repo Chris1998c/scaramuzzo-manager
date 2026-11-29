@@ -5,6 +5,7 @@
  */
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { loadMobileLiveStaff } from "@/lib/mobile/mobileLiveStaffGate";
 import { resolveMobileStaffId, romeDayKeyFromIso } from "@/lib/mobileSession";
 import {
   SALES_LEDGER_OPERATION_TYPE,
@@ -52,6 +53,21 @@ export async function POST(req: Request) {
     if (!idRes.ok) return markLegacyMobileStats(idRes.response);
 
     const staffId = idRes.staffId;
+    const live = await loadMobileLiveStaff(supabaseAdmin, staffId);
+    if (!live.ok) {
+      if (live.reason === "db_error") {
+        console.error("mobile dashboard stats staff lookup:", live.message);
+        return markLegacyMobileStats(
+          NextResponse.json({ error: "Failed to verify staff" }, { status: 500 })
+        );
+      }
+      if (live.reason === "mobile_disabled") {
+        return markLegacyMobileStats(
+          NextResponse.json({ error: "Mobile access disabled" }, { status: 403 })
+        );
+      }
+      return markLegacyMobileStats(NextResponse.json({ error: "Forbidden" }, { status: 403 }));
+    }
 
     const stats = {
       services_count: 0,

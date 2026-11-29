@@ -19,6 +19,36 @@ function dockerPsql(container: string, sql: string): string {
   ).trim();
 }
 
+
+function waitForPostgres(container: string): void {
+  let lastError = "";
+  for (let i = 0; i < 30; i++) {
+    try {
+      execFileSync(
+        "docker",
+        ["exec", "-i", container, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-t", "-A"],
+        { input: "SELECT 1;", encoding: "utf8", maxBuffer: 1024 * 1024 },
+      );
+      return;
+    } catch (e) {
+      const err = e as { stderr?: string; stdout?: string; message?: string };
+      lastError = `${err.stderr ?? ""}
+${err.stdout ?? ""}
+${err.message ?? ""}`.trim();
+      execFileSync("sleep", ["1"]);
+    }
+  }
+
+  const logs = execFileSync("docker", ["logs", container], {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  throw new Error(`Postgres not reachable in container ${container}
+${lastError}
+${logs}`);
+}
+
 describe("rome_business_date + overnight session (isolated Postgres)", () => {
   it(
     "mezzanotte CET/CEST: sale_day Rome ≠ date::date; sessione overnight su session_date",
@@ -51,6 +81,7 @@ describe("rome_business_date + overnight session (isolated Postgres)", () => {
           }
         }
         expect(ready).toBe(true);
+        waitForPostgres(name);
 
         const q = (sql: string) => dockerPsql(name, sql);
         q(readFileSync(join(ROOT, SETUP), "utf8"));

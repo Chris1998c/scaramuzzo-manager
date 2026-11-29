@@ -19,6 +19,22 @@ function dockerPsql(container: string, sql: string): string {
   );
 }
 
+function waitForPostgres(container: string): void {
+  for (let i = 0; i < 30; i++) {
+    try {
+      execFileSync(
+        "docker",
+        ["exec", "-i", container, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-t", "-A"],
+        { input: "SELECT 1;", encoding: "utf8", maxBuffer: 1024 * 1024 },
+      );
+      return;
+    } catch {
+      execFileSync("sleep", ["1"]);
+    }
+  }
+  throw new Error(`Postgres not reachable in container ${container}`);
+}
+
 describe("appointment cancel/hard_delete audit migration (static)", () => {
   it("blocca hard-delete customer_app e scrive system_log", () => {
     expect(MIGRATION).toMatch(/customer_app_no_hard_delete/);
@@ -63,6 +79,7 @@ describe("appointment cancel/hard_delete audit (isolated Postgres)", () => {
           }
         }
         expect(ready).toBe(true);
+        waitForPostgres(name);
 
         dockerPsql(name, readFileSync(join(ROOT, SETUP_PATH), "utf8"));
         dockerPsql(name, MIGRATION);

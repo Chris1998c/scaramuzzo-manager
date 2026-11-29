@@ -4,11 +4,10 @@ import bcrypt from "bcryptjs";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { isMobileJwtConfigured } from "@/lib/mobile/mobileJwtSecret";
 import {
-  checkMobileLoginRateLimit,
+  finalizeMobileLoginRateLimit,
   getClientIpFromRequest,
   mobileLoginRateLimitKey,
-  recordMobileLoginFailure,
-  resetMobileLoginRateLimit,
+  reserveMobileLoginRateLimit,
 } from "@/lib/mobile/mobileLoginRateLimit";
 import { assertStaffEligibleForMobileLogin } from "@/lib/mobile/mobileLoginGuards";
 import { resolveStaffSalonIds } from "@/lib/mobile/mobileStaffSalons";
@@ -41,16 +40,20 @@ export async function POST(req: Request) {
     }
 
     const rateKey = mobileLoginRateLimitKey(getClientIpFromRequest(req), code);
-    const rate = checkMobileLoginRateLimit(rateKey);
-    if (!rate.allowed) {
+    const reservation = await reserveMobileLoginRateLimit(rateKey);
+    if (!reservation.ok) {
+      if (reservation.reason === "store_unavailable") {
+        return NextResponse.json({ error: "Service unavailable" }, { status: 503 });
+      }
       return NextResponse.json(
         { error: "Troppi tentativi di accesso. Riprova più tardi." },
         {
           status: 429,
-          headers: { "Retry-After": String(rate.retryAfterSec) },
+          headers: { "Retry-After": String(reservation.retryAfterSec) },
         },
       );
     }
+    const reservationId = reservation.reservationId;
 
     const { data: staff, error: staffError } = await supabaseAdmin
       .from("staff")
@@ -63,23 +66,21 @@ export async function POST(req: Request) {
     }
 
     if (!staff) {
-      recordMobileLoginFailure(rateKey);
+      await finalizeMobileLoginRateLimit(rateKey, reservationId, false);
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const eligibility = assertStaffEligibleForMobileLogin(staff);
     if (!eligibility.ok) {
-      recordMobileLoginFailure(rateKey);
+      await finalizeMobileLoginRateLimit(rateKey, reservationId, false);
       return NextResponse.json({ error: eligibility.error }, { status: eligibility.status });
     }
 
     const isValidPin = await bcrypt.compare(pin, staff.mobile_pin_hash);
     if (!isValidPin) {
-      recordMobileLoginFailure(rateKey);
+      await finalizeMobileLoginRateLimit(rateKey, reservationId, false);
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-
-    resetMobileLoginRateLimit(rateKey);
 
     const { error: updateError } = await supabaseAdmin
       .from("staff")
@@ -114,6 +115,8 @@ export async function POST(req: Request) {
         { status: 503 },
       );
     }
+
+    await finalizeMobileLoginRateLimit(rateKey, reservationId, true);
 
     return NextResponse.json({
       success: true,

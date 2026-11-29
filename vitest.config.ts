@@ -4,7 +4,10 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     environment: "node",
-    include: ["lib/**/*.test.ts"],
+    include: [
+      "lib/**/*.test.ts",
+      "app/api/customer/v1/_lib/requireCustomerContext.test.ts",
+    ],
   },
   resolve: {
     alias: {

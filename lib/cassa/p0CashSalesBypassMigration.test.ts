@@ -8,6 +8,31 @@ const MIGRATION_PATH =
   "supabase/migrations/20261111140000_p0_revoke_magazzino_cash_sales_postgrest_bypass.sql";
 const MIGRATION = readFileSync(join(ROOT, MIGRATION_PATH), "utf8");
 
+function waitForPostgres(container: string): void {
+  let lastError = "";
+  for (let i = 0; i < 30; i++) {
+    try {
+      execFileSync(
+        "docker",
+        ["exec", "-i", container, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-t", "-A"],
+        { input: "SELECT 1;", encoding: "utf8", maxBuffer: 1024 * 1024 },
+      );
+      return;
+    } catch (e) {
+      const err = e as { stderr?: string; stdout?: string; message?: string };
+      lastError = `${err.stderr ?? ""}\n${err.stdout ?? ""}\n${err.message ?? ""}`.trim();
+      execFileSync("sleep", ["1"]);
+    }
+  }
+
+  const logs = execFileSync("docker", ["logs", container], {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  throw new Error(`Postgres not reachable in container ${container}\n${lastError}\n${logs}`);
+}
+
 describe("P0 magazzino cash/sales PostgREST bypass migration (static)", () => {
   it("does not alter can_access_salon / customers / stock / fiscal / bridge", () => {
     expect(MIGRATION).not.toMatch(/CREATE OR REPLACE FUNCTION public\.can_access_salon/i);
@@ -109,6 +134,7 @@ describe("P0 magazzino cash/sales PostgREST bypass (isolated Postgres)", () => {
           }
         }
         expect(ready).toBe(true);
+        waitForPostgres(name);
 
         const runFile = (path: string) => {
           const sql = readFileSync(path, "utf8");

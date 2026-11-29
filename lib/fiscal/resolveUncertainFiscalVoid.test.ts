@@ -15,6 +15,36 @@ function dockerPsql(container: string, sql: string): string {
   ).trim();
 }
 
+
+function waitForPostgres(container: string): void {
+  let lastError = "";
+  for (let i = 0; i < 30; i++) {
+    try {
+      execFileSync(
+        "docker",
+        ["exec", "-i", container, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-t", "-A"],
+        { input: "SELECT 1;", encoding: "utf8", maxBuffer: 1024 * 1024 },
+      );
+      return;
+    } catch (e) {
+      const err = e as { stderr?: string; stdout?: string; message?: string };
+      lastError = `${err.stderr ?? ""}
+${err.stdout ?? ""}
+${err.message ?? ""}`.trim();
+      execFileSync("sleep", ["1"]);
+    }
+  }
+
+  const logs = execFileSync("docker", ["logs", container], {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  throw new Error(`Postgres not reachable in container ${container}
+${lastError}
+${logs}`);
+}
+
 describe("resolve_uncertain_fiscal_void migration (static)", () => {
   it("reconciles without auto-resend void; stock reverse only on void_printed", () => {
     const sql = readFileSync(join(ROOT, MIGRATION), "utf8");
@@ -60,6 +90,7 @@ describe("resolve_uncertain_fiscal_void (isolated Postgres)", () => {
           }
         }
         expect(ready).toBe(true);
+        waitForPostgres(name);
 
         const q = (sql: string) => dockerPsql(name, sql);
         q(

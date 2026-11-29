@@ -30,6 +30,22 @@ function dockerPsql(container: string, sql: string): string {
     .trim();
 }
 
+function waitForPostgres(container: string): void {
+  for (let i = 0; i < 30; i++) {
+    try {
+      execFileSync(
+        "docker",
+        ["exec", "-i", container, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-t", "-A"],
+        { input: "SELECT 1;", encoding: "utf8", maxBuffer: 1024 * 1024 },
+      );
+      return;
+    } catch {
+      execFileSync("sleep", ["1"]);
+    }
+  }
+  throw new Error(`Postgres not reachable in container ${container}`);
+}
+
 describe("nextAttendancePunchType", () => {
   it("toggla in↔out; prima timbratura = in", () => {
     expect(nextAttendancePunchType(null)).toBe("in");
@@ -71,6 +87,7 @@ describe("mobile_attendance_clock_insert (isolated Postgres, due sedi)", () => {
           }
         }
         expect(ready).toBe(true);
+        waitForPostgres(name);
 
         const q = (sql: string) => dockerPsql(name, sql);
         q(readFileSync(join(ROOT, SETUP), "utf8"));
@@ -87,9 +104,9 @@ describe("mobile_attendance_clock_insert (isolated Postgres, due sedi)", () => {
           RETURNS void LANGUAGE plpgsql AS $$
           DECLARE v_last text; v_new text;
           BEGIN
-            PERFORM pg_sleep(0.05);
             SELECT type INTO v_last FROM attendance_logs
               WHERE staff_id = p_staff_id ORDER BY created_at DESC, id DESC LIMIT 1;
+            PERFORM pg_sleep(0.2);
             v_new := CASE WHEN v_last = 'in' THEN 'out' ELSE 'in' END;
             INSERT INTO attendance_logs (staff_id, salon_id, type) VALUES (p_staff_id, p_salon_id, v_new);
           END $$;

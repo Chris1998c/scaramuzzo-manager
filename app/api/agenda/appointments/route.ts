@@ -6,7 +6,6 @@ import {
   normalizeStaffId,
   parseLocal,
   snapToAgendaSlot,
-  syncAppointmentHeaderFromDb,
   toNoZ,
 } from "@/lib/agenda/agendaContract";
 import {
@@ -22,11 +21,11 @@ import { fetchOperationalCalendarSnapshot } from "@/lib/salonOperationalCalendar
 import {
   assertBatchInternalStaffSlotsFree,
   assertStaffSlotFree,
-  isStaffSlotConflictFromDbError,
   isStaffSlotConflictOrDbError,
   STAFF_SLOT_CONFLICT_MESSAGE,
 } from "@/lib/agenda/assertStaffSlotFree";
 import { buildContiguousAgendaLines } from "@/lib/agenda/buildContiguousAgendaLines";
+import { createAppointmentWithServicesAtomic } from "@/lib/agenda/createAppointmentWithServicesAtomic";
 import { fetchStaffScheduleForSalon } from "@/lib/staffSchedule";
 
 export const runtime = "nodejs";
@@ -65,7 +64,6 @@ function errMsg(e: unknown): string {
 }
 
 export async function POST(req: Request) {
-  let appointmentIdCreated: number | null = null;
   try {
     const supabase = await createServerSupabase();
     const { data: authData, error: authErr } = await supabase.auth.getUser();
@@ -228,9 +226,11 @@ export async function POST(req: Request) {
       }
     }
 
-    const { data: appData, error: appErr } = await supabaseAdmin
-      .from("appointments")
-      .insert({
+    // Persistenza atomica: testata + servizi in una sola transazione Postgres.
+    // Evita residui se il trigger overlap/altro errore fallisce dopo l'header
+    // (bug b5a4613: early 409 su insert riga lasciava appointments orfani).
+    const created = await createAppointmentWithServicesAtomic(supabaseAdmin, {
+      header: {
         salon_id: salonId,
         customer_id: customerId,
         staff_id: firstServiceStaff,
@@ -238,20 +238,8 @@ export async function POST(req: Request) {
         end_time: snappedStart,
         status: "scheduled",
         notes,
-      })
-      .select("id")
-      .single();
-    if (appErr) return NextResponse.json({ error: appErr.message }, { status: 500 });
-
-    const appointmentId = toInt((appData as { id?: unknown })?.id);
-    if (!appointmentId) {
-      return NextResponse.json({ error: "Creazione appuntamento fallita" }, { status: 500 });
-    }
-    appointmentIdCreated = appointmentId;
-
-    for (const line of timedLines) {
-      const row = {
-        appointment_id: appointmentId,
+      },
+      lines: timedLines.map((line) => ({
         service_id: line.service_id,
         staff_id: line.staff_id,
         start_time: line.start_time,
@@ -261,21 +249,14 @@ export async function POST(req: Request) {
         need_processing: line.need_processing,
         price: line.price,
         vat_rate: line.vat_rate,
-      };
-
-      const { error: lineErr } = await supabaseAdmin.from("appointment_services").insert(row);
-      if (lineErr) {
-        if (isStaffSlotConflictFromDbError(lineErr)) {
-          return NextResponse.json({ error: STAFF_SLOT_CONFLICT_MESSAGE }, { status: 409 });
-        }
-        throw new Error(lineErr.message);
-      }
+      })),
+    });
+    if (!created.ok) {
+      // Throw: catch mappa 409 conflitto / 500 generico. La RPC è transazionale:
+      // nessun id esposto e nessun residuo se il fallimento avviene sulle righe.
+      throw created.error;
     }
-
-    const synced = await syncAppointmentHeaderFromDb(supabaseAdmin, appointmentId);
-    if (!synced.ok) throw synced.error;
-
-    return NextResponse.json({ ok: true, appointment_id: appointmentId });
+    return NextResponse.json({ ok: true, appointment_id: created.appointmentId });
   } catch (e) {
     if (isStaffScheduleConflictError(e) || isStaffSlotConflictOrDbError(e)) {
       return NextResponse.json(
@@ -287,17 +268,7 @@ export async function POST(req: Request) {
         { status: 409 },
       );
     }
-    if (appointmentIdCreated != null) {
-      try {
-        await supabaseAdmin.from("appointment_services").delete().eq("appointment_id", appointmentIdCreated);
-      } catch {}
-      try {
-        await supabaseAdmin.from("appointments").delete().eq("id", appointmentIdCreated);
-      } catch {}
-    }
-    return NextResponse.json(
-      { error: "Errore creazione appuntamento", details: errMsg(e) },
-      { status: 500 }
-    );
+    console.error("[agenda/appointments] create failed:", errMsg(e));
+    return NextResponse.json({ error: "Errore creazione appuntamento" }, { status: 500 });
   }
 }

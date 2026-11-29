@@ -381,6 +381,13 @@ export async function POST(req: Request) {
       ? rawIdempotencyKey.trim()
       : null;
 
+    if (!hasAppointmentId && !idempotencyKey) {
+      return NextResponse.json(
+        { error: "idempotency_key richiesta per vendite senza appuntamento" },
+        { status: 400 }
+      );
+    }
+
     // 3) DETERMINO SALONE / STAFF / CUSTOMER
     let salonId: number | null = null;
     let appointmentHeaderStaffId: number | null = null;
@@ -830,37 +837,6 @@ export async function POST(req: Request) {
           items: fiscalLines,
         }
       : null;
-
-    // 7.5) GUARDIA MINIMA ANTI-DOPPIO INVIO (solo vendite senza appuntamento)
-    if (!appointmentId) {
-      const now = new Date();
-      const fiveSecondsAgo = new Date(now.getTime() - 5_000).toISOString();
-
-      const { data: recentSales, error: dupErr } = await supabaseAdmin
-        .from("sales")
-        .select("id")
-        .eq("salon_id", salonId)
-        .eq("payment_method", paymentMethod)
-        .eq("total_amount", finalTotal)
-        .gte("date", fiveSecondsAgo)
-        .limit(1);
-
-      if (dupErr) {
-        return NextResponse.json(
-          { error: "Errore controllo doppia vendita", details: dupErr.message },
-          { status: 500 }
-        );
-      }
-
-      if (recentSales && recentSales.length > 0) {
-        return NextResponse.json(
-          {
-            error: "Possibile doppio invio: vendita identica già registrata negli ultimi secondi",
-          },
-          { status: 409 }
-        );
-      }
-    }
 
     // 8) CHIUSURA ATOMICA VIA RPC (vendita + job fiscale + stock + appointment)
     const staffIdPerLine = resolveStaffIdPerSaleLine(computedItems, {

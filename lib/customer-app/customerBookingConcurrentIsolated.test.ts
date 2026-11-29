@@ -41,6 +41,36 @@ function jsonOut(container: string, sql: string): Record<string, unknown> {
   return JSON.parse(line) as Record<string, unknown>;
 }
 
+
+function waitForPostgres(container: string): void {
+  let lastError = "";
+  for (let i = 0; i < 30; i++) {
+    try {
+      execFileSync(
+        "docker",
+        ["exec", "-i", container, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-t", "-A"],
+        { input: "SELECT 1;", encoding: "utf8", maxBuffer: 1024 * 1024 },
+      );
+      return;
+    } catch (e) {
+      const err = e as { stderr?: string; stdout?: string; message?: string };
+      lastError = `${err.stderr ?? ""}
+${err.stdout ?? ""}
+${err.message ?? ""}`.trim();
+      execFileSync("sleep", ["1"]);
+    }
+  }
+
+  const logs = execFileSync("docker", ["logs", container], {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  throw new Error(`Postgres not reachable in container ${container}
+${lastError}
+${logs}`);
+}
+
 describe("customer booking concurrent POST + idempotency (isolated Postgres)", () => {
   it(
     "due POST concorrenti → un solo appt + 409; complete fail → retry replay; payload diverso → 409",
@@ -73,6 +103,7 @@ describe("customer booking concurrent POST + idempotency (isolated Postgres)", (
           }
         }
         expect(ready).toBe(true);
+        waitForPostgres(name);
 
         dockerPsql(name, readFileSync(join(ROOT, SETUP), "utf8"));
         dockerPsql(

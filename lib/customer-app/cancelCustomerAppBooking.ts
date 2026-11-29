@@ -69,6 +69,7 @@ export async function cancelCustomerAppBooking(
       p_appointment_id: bookingId,
       p_actor_id: actorId ?? null,
       p_reason: "customer_app_self_cancel",
+      p_require_scheduled: true,
     },
   );
 
@@ -79,7 +80,9 @@ export async function cancelCustomerAppBooking(
   const rpc = rpcData as { ok?: boolean; error?: string } | null;
   if (!rpc?.ok) {
     throw new CustomerAppBookingCancelConflictError(
-      rpc?.error === "terminal_status" || rpc?.error === "sale_locked"
+      rpc?.error === "terminal_status" ||
+      rpc?.error === "sale_locked" ||
+      rpc?.error === "scheduled_required"
         ? "Impossibile annullare: lo stato della prenotazione è cambiato."
         : "Impossibile annullare: lo stato della prenotazione è cambiato.",
     );
