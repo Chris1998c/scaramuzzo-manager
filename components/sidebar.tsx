@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { Suspense, useMemo } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
@@ -23,6 +23,7 @@ import { canAccessFiscalJobsWeb } from "@/lib/fiscalJobsWebAccessShared";
 import { useUI } from "@/lib/ui-store";
 import { useActiveSalon } from "@/app/providers/ActiveSalonProvider";
 import { canAccessMarketingWeb } from "@/lib/marketingWebAccessShared";
+import SalonSwitcher from "@/components/SalonSwitcher";
 
 type MenuItem = {
  name: string;
@@ -81,8 +82,10 @@ export default function Sidebar() {
  return allowedSalons.find((s) => s.id === activeSalonId)?.name?.trim() || null;
  }, [isReady, activeSalonId, allowedSalons]);
 
- // Chi può cambiare sede la vede già nello switcher in header: evita doppia cornice.
- const showSidebarSalon = isReady && !canChooseSalon;
+ // Reception/ruoli fissi: solo etichetta. Coordinator/magazzino: switcher in menu su mobile
+ // (in header è `hidden md:flex` e sparisce sotto md).
+ const showFixedSalonLabel = isReady && !canChooseSalon;
+ const showMobileSalonSwitcher = isReady && canChooseSalon;
 
  const isCliente = isReady && role === "cliente";
  const isCoordinator = isReady && role === "coordinator";
@@ -174,8 +177,8 @@ export default function Sidebar() {
  </h1>
  </div>
 
- {/* Sede solo se non c’è lo switcher in header (reception / ruoli fissi) */}
- {showSidebarSalon ? (
+ {/* Sede: label fissa (reception) oppure Cambia salone nel menu mobile */}
+ {showFixedSalonLabel ? (
  <div className="mb-5 min-w-0">
  {salonDisplayName ? (
  <p
@@ -189,6 +192,27 @@ export default function Sidebar() {
  {!isReady ? "Caricamento…" : "Nessun salone"}
  </p>
  )}
+ </div>
+ ) : showMobileSalonSwitcher ? (
+ <div className="mb-5 min-w-0 lg:hidden">
+ <p className="text-[11px] font-medium text-white/35 mb-1.5">
+ Cambia salone
+ </p>
+ {salonDisplayName ? (
+ <p
+ className="mb-2 truncate text-[12px] font-semibold text-[#f3d8b6]"
+ title={salonDisplayName}
+ >
+ Sede attiva: {salonDisplayName}
+ </p>
+ ) : null}
+ <Suspense
+ fallback={
+ <span className="text-sm text-white/40">Caricamento sedi…</span>
+ }
+ >
+ <SalonSwitcher className="w-full" />
+ </Suspense>
  </div>
  ) : (
  <div className="mb-4" aria-hidden />
