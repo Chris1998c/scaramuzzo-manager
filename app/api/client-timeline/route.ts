@@ -18,6 +18,14 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const customerId = url.searchParams.get("customerId") ?? "";
   const salonId = Number(url.searchParams.get("salonId"));
+  const completedVisitsOnly =
+    url.searchParams.get("completedVisitsOnly") === "1" ||
+    url.searchParams.get("completedVisitsOnly") === "true";
+  const excludeRaw = url.searchParams.get("excludeAppointmentId");
+  const excludeAppointmentId =
+    excludeRaw != null && excludeRaw !== ""
+      ? Number(excludeRaw)
+      : null;
 
   if (!customerId || !Number.isFinite(salonId) || salonId <= 0) {
     return NextResponse.json({ error: "Parametri mancanti" }, { status: 400 });
@@ -26,6 +34,14 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Salone non consentito" }, { status: 403 });
   }
 
-  const timeline = await getCustomerTimeline(customerId, salonId);
+  const timeline = await getCustomerTimeline(customerId, salonId, {
+    completedVisitsOnly,
+    excludeAppointmentId:
+      excludeAppointmentId != null &&
+      Number.isFinite(excludeAppointmentId) &&
+      excludeAppointmentId > 0
+        ? excludeAppointmentId
+        : null,
+  });
   return NextResponse.json(timeline);
 }

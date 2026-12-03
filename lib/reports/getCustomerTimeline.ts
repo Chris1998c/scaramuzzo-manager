@@ -1,31 +1,58 @@
 import "server-only";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { buildCustomerTimeline } from "@/lib/reports/buildCustomerTimeline";
+import {
+  buildCustomerTimeline,
+  type BuildCustomerTimelineOptions,
+} from "@/lib/reports/buildCustomerTimeline";
 import { collectTimelineCatalogIds } from "@/lib/reports/collectTimelineCatalogIds";
 
-export async function getCustomerTimeline(customerId: string, salonId: number) {
+export async function getCustomerTimeline(
+  customerId: string,
+  salonId: number,
+  options?: Pick<
+    BuildCustomerTimelineOptions,
+    "completedVisitsOnly" | "excludeAppointmentId"
+  >,
+) {
   const cid = String(customerId ?? "").trim();
   const sid = Number(salonId);
   if (!cid || !Number.isFinite(sid)) {
     return { entries: [], total_spent: 0 };
   }
 
-  const [{ data: appointments }, { data: sales }] = await Promise.all([
-    supabaseAdmin
-      .from("appointments")
-      .select(
-        `
+  const completedVisitsOnly = Boolean(options?.completedVisitsOnly);
+  const apptSelect = `
         id,
         start_time,
         status,
         services ( name ),
         appointment_services ( services ( name ) )
-      `,
-      )
-      .eq("customer_id", cid)
-      .eq("salon_id", sid)
-      .order("start_time", { ascending: false })
-      .limit(20),
+      `;
+
+  // Cassa: filtra stati/date in query (prima del limit), così le done non spariscono
+  // dietro a tanti scheduled futuri.
+  let appointmentsQuery = supabaseAdmin
+    .from("appointments")
+    .select(apptSelect)
+    .eq("customer_id", cid)
+    .eq("salon_id", sid)
+    .order("start_time", { ascending: false })
+    .limit(20);
+
+  if (completedVisitsOnly) {
+    const todayEnd = new Date();
+    todayEnd.setHours(23, 59, 59, 999);
+    appointmentsQuery = appointmentsQuery
+      .eq("status", "done")
+      .lte("start_time", todayEnd.toISOString());
+    const excludeId = Number(options?.excludeAppointmentId);
+    if (Number.isFinite(excludeId) && excludeId > 0) {
+      appointmentsQuery = appointmentsQuery.neq("id", excludeId);
+    }
+  }
+
+  const [{ data: appointments }, { data: sales }] = await Promise.all([
+    appointmentsQuery,
     supabaseAdmin
       .from("sales")
       .select("id, total_amount, date")
@@ -79,43 +106,56 @@ export async function getCustomerTimeline(customerId: string, salonId: number) {
     }
   }
 
-  return buildCustomerTimeline({
-    appointments: (appointments ?? []).map((a) => {
-      const header = (a as { services?: { name?: string } | null }).services?.name;
-      const lines = (a as { appointment_services?: Array<{ services?: { name?: string } | null }> })
-        .appointment_services;
-      const lineName = lines?.[0]?.services?.name;
-      return {
-        id: (a as { id?: unknown }).id as number | string,
-        start_time: (a as { start_time?: string }).start_time,
-        status: (a as { status?: string }).status,
-        service_label: header ?? lineName ?? null,
-      };
-    }),
-    sales: (sales ?? []).map((s) => ({
-      id: (s as { id?: unknown }).id as number | string,
-      date: (s as { date?: string }).date,
-      total_amount: Number((s as { total_amount?: unknown }).total_amount ?? 0),
-    })),
-    saleItems: saleItems.map((it) => {
-      const saleId = Number(it.sale_id);
-      const sidRaw = it.service_id != null ? String(it.service_id) : null;
-      const pidRaw = it.product_id != null ? String(it.product_id) : null;
-      const label = pidRaw
-        ? productName.get(pidRaw) ?? "Prodotto"
-        : sidRaw
-          ? serviceName.get(sidRaw) ?? "Servizio"
-          : "Voce";
-      return {
-        id: it.id as number | string,
-        sale_id: it.sale_id as number | string,
-        service_id: it.service_id as string | null,
-        product_id: it.product_id as string | null,
-        quantity: Number(it.quantity ?? 1),
-        price: Number(it.price ?? 0),
-        sale_date: saleDateById.get(saleId) ?? null,
-        label,
-      };
-    }),
-  });
+  return buildCustomerTimeline(
+    {
+      appointments: (appointments ?? []).map((a) => {
+        const header = (a as { services?: { name?: string } | null }).services?.name;
+        const lines = (
+          a as {
+            appointment_services?: Array<{ services?: { name?: string } | null }>;
+          }
+        ).appointment_services;
+        const lineNames = (lines ?? [])
+          .map((l) => l.services?.name?.trim())
+          .filter((n): n is string => Boolean(n));
+        return {
+          id: (a as { id?: unknown }).id as number | string,
+          start_time: (a as { start_time?: string }).start_time,
+          status: (a as { status?: string }).status,
+          service_label:
+            header?.trim() ||
+            (lineNames.length ? lineNames.join(", ") : null),
+        };
+      }),
+      sales: (sales ?? []).map((s) => ({
+        id: (s as { id?: unknown }).id as number | string,
+        date: (s as { date?: string }).date,
+        total_amount: Number((s as { total_amount?: unknown }).total_amount ?? 0),
+      })),
+      saleItems: saleItems.map((it) => {
+        const saleId = Number(it.sale_id);
+        const sidRaw = it.service_id != null ? String(it.service_id) : null;
+        const pidRaw = it.product_id != null ? String(it.product_id) : null;
+        const label = pidRaw
+          ? productName.get(pidRaw) ?? "Prodotto"
+          : sidRaw
+            ? serviceName.get(sidRaw) ?? "Servizio"
+            : "Voce";
+        return {
+          id: it.id as number | string,
+          sale_id: it.sale_id as number | string,
+          service_id: it.service_id as string | null,
+          product_id: it.product_id as string | null,
+          quantity: Number(it.quantity ?? 1),
+          price: Number(it.price ?? 0),
+          sale_date: saleDateById.get(saleId) ?? null,
+          label,
+        };
+      }),
+    },
+    {
+      completedVisitsOnly: options?.completedVisitsOnly,
+      excludeAppointmentId: options?.excludeAppointmentId,
+    },
+  );
 }

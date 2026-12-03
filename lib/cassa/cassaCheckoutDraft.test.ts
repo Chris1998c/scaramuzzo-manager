@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import {
+  cassaCheckoutDraftKey,
+  clearCassaCheckoutDraft,
+  parseCassaCheckoutDraft,
+  readCassaCheckoutDraft,
+  writeCassaCheckoutDraft,
+} from "@/lib/cassa/cassaCheckoutDraft";
+
+function memoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+  };
+}
+
+const parts = {
+  userId: "user-a",
+  salonId: 1,
+  appointmentId: 99,
+};
+
+describe("cassaCheckoutDraft", () => {
+  it("isola la chiave per utente/sede/appuntamento", () => {
+    expect(cassaCheckoutDraftKey(parts)).toBe("sm_cassa_draft:v1:user-a:1:99");
+    expect(
+      cassaCheckoutDraftKey({ ...parts, appointmentId: 100 }),
+    ).not.toBe(cassaCheckoutDraftKey(parts));
+  });
+
+  it("scrive e rilegge items, prezzi, staff e sconto", () => {
+    const storage = memoryStorage();
+    writeCassaCheckoutDraft(
+      {
+        ...parts,
+        items: [
+          {
+            kind: "product",
+            id: 7,
+            name: "Shampoo",
+            unitPrice: 12.5,
+            listPrice: 15,
+            qty: 2,
+            staffId: null,
+          },
+          {
+            kind: "service",
+            id: 3,
+            name: "Taglio",
+            unitPrice: 40,
+            listPrice: 45,
+            qty: 1,
+            staffId: 201,
+            accentHex: "#abc",
+          },
+        ],
+        paymentMethod: "card",
+        globalDiscountEur: 5,
+        globalDiscountPct: 10,
+      },
+      storage,
+    );
+    const draft = readCassaCheckoutDraft(parts, storage);
+    expect(draft?.items).toHaveLength(2);
+    expect(draft?.items[0]).toMatchObject({
+      kind: "product",
+      id: 7,
+      unitPrice: 12.5,
+      qty: 2,
+    });
+    expect(draft?.items[1]?.staffId).toBe(201);
+    expect(draft?.paymentMethod).toBe("card");
+    expect(draft?.globalDiscountEur).toBe(5);
+    expect(draft?.globalDiscountPct).toBe(10);
+  });
+
+  it("rifiuta bozze di altro utente/sede/appuntamento", () => {
+    const raw = JSON.stringify({
+      v: 1,
+      userId: "user-a",
+      salonId: 1,
+      appointmentId: 99,
+      items: [],
+      paymentMethod: "cash",
+      globalDiscountEur: 0,
+      globalDiscountPct: null,
+      updatedAt: 1,
+    });
+    expect(
+      parseCassaCheckoutDraft(raw, { ...parts, userId: "other" }),
+    ).toBeNull();
+    expect(
+      parseCassaCheckoutDraft(raw, { ...parts, salonId: 2 }),
+    ).toBeNull();
+  });
+
+  it("elimina la bozza", () => {
+    const storage = memoryStorage();
+    writeCassaCheckoutDraft(
+      {
+        ...parts,
+        items: [],
+        paymentMethod: "cash",
+        globalDiscountEur: 0,
+        globalDiscountPct: null,
+      },
+      storage,
+    );
+    clearCassaCheckoutDraft(parts, storage);
+    expect(readCassaCheckoutDraft(parts, storage)).toBeNull();
+  });
+});

@@ -31,7 +31,14 @@ import {
   parseMoneyInput,
   roundCents,
 } from "@/lib/cassa/cassaLinePricing";
+import {
+  clearCassaCheckoutDraft,
+  readCassaCheckoutDraft,
+  writeCassaCheckoutDraft,
+  type CassaDraftKeyParts,
+} from "@/lib/cassa/cassaCheckoutDraft";
 import { fetchActiveStaffForSalon } from "@/lib/staffForSalon";
+import ClientTimelinePanel from "@/app/dashboard/clienti/[id]/ClientTimelinePanel";
 
 /* =======================
    TYPES
@@ -97,6 +104,14 @@ export default function CassaPage() {
   const [items, setItems] = useState<CashItem[]>([]);
   /** Evita che un secondo load (es. React Strict Mode in dev) sovrascriva il carrello con solo i servizi da appuntamento. */
   const initialCartSeededForAppointmentRef = useRef<number | null>(null);
+  /** Dopo hydrate (seed o bozza): abilita persistenza localStorage. */
+  const cartHydratedRef = useRef(false);
+  const saleLockedRef = useRef(false);
+  const draftCtxRef = useRef<CassaDraftKeyParts | null>(null);
+  const itemsRef = useRef<CashItem[]>([]);
+  const paymentMethodRef = useRef<PaymentMethod>("cash");
+  const globalDiscountEurRef = useRef(0);
+  const globalDiscountPctRef = useRef<number | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   /** Sconto cassa in € (fonte di verità per il totale). */
   const [globalDiscountEur, setGlobalDiscountEur] = useState(0);
@@ -104,6 +119,7 @@ export default function CassaPage() {
   const [globalDiscountPct, setGlobalDiscountPct] = useState<number | null>(
     null,
   );
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const [closing, setClosing] = useState(false);
   /** Tempi load (ms) per collaudo velocità — console + UI soft. */
@@ -122,6 +138,25 @@ export default function CassaPage() {
 
   /** Allineato a cash_sessions.printer_enabled: se true richiede Print Bridge + job fiscale */
   const [printerEnabled, setPrinterEnabled] = useState(true);
+
+  itemsRef.current = items;
+  paymentMethodRef.current = paymentMethod;
+  globalDiscountEurRef.current = globalDiscountEur;
+  globalDiscountPctRef.current = globalDiscountPct;
+
+  function persistCheckoutDraftNow() {
+    const ctx = draftCtxRef.current;
+    if (!ctx || !cartHydratedRef.current || saleLockedRef.current) return;
+    writeCassaCheckoutDraft({
+      userId: ctx.userId,
+      salonId: ctx.salonId,
+      appointmentId: ctx.appointmentId,
+      items: itemsRef.current,
+      paymentMethod: paymentMethodRef.current,
+      globalDiscountEur: globalDiscountEurRef.current,
+      globalDiscountPct: globalDiscountPctRef.current,
+    });
+  }
 
   /* =======================
      LOAD DATA & AUTO-FILL
@@ -155,6 +190,10 @@ export default function CassaPage() {
 
 useEffect(() => {
   let cancelled = false;
+  cartHydratedRef.current = false;
+  saleLockedRef.current = false;
+  draftCtxRef.current = null;
+  setHistoryOpen(false);
 
   async function load() {
     const t0 =
@@ -169,11 +208,12 @@ useEffect(() => {
       return;
     }
 
-    // 1) Solo appuntamento + righe (minimo per mostrare lo scontrino)
-    const { data: a, error: aErr } = await supabase
-      .from("appointments")
-      .select(
-        `
+    const [{ data: authData }, apptRes] = await Promise.all([
+      supabase.auth.getUser(),
+      supabase
+        .from("appointments")
+        .select(
+          `
         id, salon_id, customer_id, staff_id, status, sale_id,
         appointment_services (
           id,
@@ -188,9 +228,14 @@ useEffect(() => {
           )
         )
       `,
-      )
-      .eq("id", appointmentId)
-      .single();
+        )
+        .eq("id", appointmentId)
+        .single(),
+    ]);
+
+    const a = apptRes.data;
+    const aErr = apptRes.error;
+    const userId = authData?.user?.id ? String(authData.user.id) : "";
 
     if (aErr || !a) {
       setError("Appuntamento non trovato");
@@ -205,13 +250,42 @@ useEffect(() => {
       ? a.appointment_services
       : [];
     const headerStaffId = toNum(a.staff_id, 0) > 0 ? Number(a.staff_id) : null;
+    const linkedSaleIdEarly = Number(a.sale_id);
+    const alreadySold =
+      Number.isFinite(linkedSaleIdEarly) && linkedSaleIdEarly > 0;
 
     setAppointment(a);
+
+    if (userId && Number.isFinite(salonId) && salonId > 0) {
+      draftCtxRef.current = {
+        userId,
+        salonId,
+        appointmentId,
+      };
+    } else {
+      draftCtxRef.current = null;
+    }
+
+    saleLockedRef.current = alreadySold;
+    if (alreadySold && draftCtxRef.current) {
+      clearCassaCheckoutDraft(draftCtxRef.current);
+    }
 
     // Righe editabili subito (senza attendere cataloghi / status cassa)
     if (initialCartSeededForAppointmentRef.current !== appointmentId) {
       initialCartSeededForAppointmentRef.current = appointmentId;
-      if (asRows.length) {
+
+      const draft =
+        !alreadySold && draftCtxRef.current
+          ? readCassaCheckoutDraft(draftCtxRef.current)
+          : null;
+
+      if (draft) {
+        setItems(draft.items as CashItem[]);
+        setPaymentMethod(draft.paymentMethod);
+        setGlobalDiscountEur(draft.globalDiscountEur);
+        setGlobalDiscountPct(draft.globalDiscountPct);
+      } else if (asRows.length) {
         setItems(
           asRows.map((as: any) => {
             const saved = toNum(as.price, 0);
@@ -230,9 +304,19 @@ useEffect(() => {
             };
           }),
         );
+        setPaymentMethod("cash");
+        setGlobalDiscountEur(0);
+        setGlobalDiscountPct(null);
       } else {
         setItems([]);
+        setPaymentMethod("cash");
+        setGlobalDiscountEur(0);
+        setGlobalDiscountPct(null);
       }
+      cartHydratedRef.current = true;
+    } else {
+      // Strict Mode / reload effect: carrello già seminato per questo appuntamento.
+      cartHydratedRef.current = true;
     }
 
     const linesReadyMs = Math.round(
@@ -369,6 +453,26 @@ useEffect(() => {
     const pe = cassa?.session?.printer_enabled;
     if (typeof pe === "boolean") setPrinterEnabled(pe);
   }, [cassa?.session?.printer_enabled]);
+
+  // Persisti bozza a ogni modifica; flush anche su unmount/pagehide (navigazione immediata).
+  useEffect(() => {
+    if (!cartHydratedRef.current || saleLockedRef.current) return;
+    persistCheckoutDraftNow();
+  }, [items, paymentMethod, globalDiscountEur, globalDiscountPct]);
+
+  useEffect(() => {
+    const flush = () => persistCheckoutDraftNow();
+    const onVis = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onVis);
+      flush();
+    };
+  }, []);
 
   async function setPrinterEnabledPersist(next: boolean) {
     const salonId = Number(appointment?.salon_id);
@@ -565,20 +669,31 @@ useEffect(() => {
   function applyGlobalDiscountPct(raw: string) {
     const n = Number(String(raw).replace(",", "."));
     if (!Number.isFinite(n) || String(raw).trim() === "") {
+      globalDiscountPctRef.current = null;
       setGlobalDiscountPct(null);
+      persistCheckoutDraftNow();
       return;
     }
     const pct = clamp(round2(n), 0, 100);
+    const eur = round2(subtotal * (pct / 100));
+    // Sync immediato: click Agenda senza blur non deve perdere l’ultimo valore.
+    globalDiscountPctRef.current = pct;
+    globalDiscountEurRef.current = eur;
     setGlobalDiscountPct(pct);
-    setGlobalDiscountEur(round2(subtotal * (pct / 100)));
+    setGlobalDiscountEur(eur);
+    persistCheckoutDraftNow();
   }
 
   function applyGlobalDiscountEur(raw: string) {
     const parsed = parseMoneyInput(raw);
     if (parsed == null) return;
     // Override manuale € → prevale; la % si svuota
+    const eur = Math.max(0, round2(parsed));
+    globalDiscountPctRef.current = null;
+    globalDiscountEurRef.current = eur;
     setGlobalDiscountPct(null);
-    setGlobalDiscountEur(Math.max(0, round2(parsed)));
+    setGlobalDiscountEur(eur);
+    persistCheckoutDraftNow();
   }
   const isNotInSala =
     appointment?.status !== "in_sala" && appointment?.status !== "done";
@@ -731,10 +846,17 @@ useEffect(() => {
         });
       }
 
+      saleLockedRef.current = true;
+      if (draftCtxRef.current) {
+        clearCassaCheckoutDraft(draftCtxRef.current);
+      }
+      cartHydratedRef.current = false;
+
       router.push("/dashboard/in-sala");
     } catch (err: any) {
       toast.error(err?.message || "Errore chiusura");
-
+      // Bozza resta disponibile dopo errore
+      persistCheckoutDraftNow();
       setClosing(false);
     }
   }
@@ -810,7 +932,21 @@ useEffect(() => {
           >
             ← In sala
           </Link>
-          <p className="text-lg font-semibold text-[#f3d8b6] truncate">{customerLabel}</p>
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <p className="text-lg font-semibold text-[#f3d8b6] truncate">
+              {customerLabel}
+            </p>
+            {appointment?.customer_id ? (
+              <button
+                type="button"
+                onClick={() => setHistoryOpen((v) => !v)}
+                aria-expanded={historyOpen}
+                className="shrink-0 h-8 px-2.5 rounded-lg border border-white/15 bg-white/[0.04] text-xs font-semibold text-[#f3d8b6] hover:bg-white/[0.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3d8b6]/50"
+              >
+                Storico cliente
+              </button>
+            ) : null}
+          </div>
           <p className="text-sm text-white/50 truncate">
             {salonName ?? `Salone #${appointment?.salon_id}`}
           </p>
@@ -830,6 +966,23 @@ useEffect(() => {
           </div>
         </div>
       </div>
+
+      {historyOpen && appointment?.customer_id ? (
+        <ClientTimelinePanel
+          customerId={String(appointment.customer_id)}
+          open={true}
+          onOpenChange={(next) => {
+            if (!next) setHistoryOpen(false);
+          }}
+          eyebrow="Storico cliente"
+          title="Visite e servizi"
+          className="rounded-xl border border-white/10 bg-scz-dark p-4 md:p-5 space-y-3"
+          completedVisitsOnly
+          excludeAppointmentId={
+            Number.isFinite(appointmentId) ? appointmentId : null
+          }
+        />
+      ) : null}
 
       {/* Stato cassa + stampante */}
       <div className="rounded-xl border border-white/[0.08] bg-scz-dark px-3 py-3 md:px-4 space-y-2.5">
@@ -1269,8 +1422,11 @@ useEffect(() => {
                   value={String(globalDisc)}
                   onChange={(e) => {
                     if (e.target.value.trim() === "") {
+                      globalDiscountPctRef.current = null;
+                      globalDiscountEurRef.current = 0;
                       setGlobalDiscountPct(null);
                       setGlobalDiscountEur(0);
+                      persistCheckoutDraftNow();
                       return;
                     }
                     applyGlobalDiscountEur(e.target.value);

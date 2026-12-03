@@ -6,7 +6,21 @@ import { useActiveSalon } from "@/app/providers/ActiveSalonProvider";
 import type { TimelineEntry } from "@/lib/reports/buildCustomerTimeline";
 import { formatReportMoney } from "@/components/reports/reportFormatMoney";
 
-type Props = { customerId: string };
+type Props = {
+  customerId: string;
+  /** Se impostato, apre/chiude in modo controllato (es. Cassa). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  eyebrow?: string;
+  title?: string;
+  className?: string;
+  /**
+   * Cassa: solo visite done (no futuri/cancelled/noshow/in corso).
+   * Scheda cliente: lasciare false (timeline completa).
+   */
+  completedVisitsOnly?: boolean;
+  excludeAppointmentId?: number | null;
+};
 
 const KIND_LABEL: Record<TimelineEntry["kind"], string> = {
   appointment: "Appuntamento",
@@ -24,36 +38,59 @@ const KIND_COLOR: Record<TimelineEntry["kind"], string> = {
   spesa: "text-scz-gold",
 };
 
-export default function ClientTimelinePanel({ customerId }: Props) {
+export default function ClientTimelinePanel({
+  customerId,
+  open: openProp,
+  onOpenChange,
+  eyebrow = "Storico salone",
+  title = "Timeline cliente",
+  className,
+  completedVisitsOnly = false,
+  excludeAppointmentId = null,
+}: Props) {
   const { activeSalonId, isReady } = useActiveSalon();
   const [entries, setEntries] = useState<TimelineEntry[]>([]);
   const [totalSpent, setTotalSpent] = useState(0);
   const [loading, setLoading] = useState(false);
   /** Chiusa di default: fetch solo alla prima apertura (non in parallelo all’apertura scheda). */
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [fetched, setFetched] = useState(false);
+
+  const controlled = openProp !== undefined;
+  const open = controlled ? Boolean(openProp) : internalOpen;
+
+  function setOpen(next: boolean) {
+    if (!controlled) setInternalOpen(next);
+    onOpenChange?.(next);
+  }
 
   useEffect(() => {
     setEntries([]);
     setTotalSpent(0);
     setFetched(false);
-  }, [customerId, activeSalonId]);
+  }, [customerId, activeSalonId, completedVisitsOnly, excludeAppointmentId]);
 
   useEffect(() => {
     if (!open || fetched) return;
     if (!customerId || !isReady) return;
-    if (activeSalonId == null) {
-      setEntries([]);
-      setTotalSpent(0);
-      setFetched(true);
-      return;
-    }
+    // Non segnare fetched se la sede non è ancora pronta (altrimenti lo storico resta vuoto).
+    if (activeSalonId == null) return;
 
     let cancelled = false;
     setLoading(true);
-    fetch(
-      `/api/client-timeline?customerId=${encodeURIComponent(customerId)}&salonId=${encodeURIComponent(String(activeSalonId))}`,
-    )
+    const qs = new URLSearchParams({
+      customerId,
+      salonId: String(activeSalonId),
+    });
+    if (completedVisitsOnly) qs.set("completedVisitsOnly", "1");
+    if (
+      excludeAppointmentId != null &&
+      Number.isFinite(excludeAppointmentId) &&
+      excludeAppointmentId > 0
+    ) {
+      qs.set("excludeAppointmentId", String(excludeAppointmentId));
+    }
+    fetch(`/api/client-timeline?${qs.toString()}`)
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Timeline error"))))
       .then((json: { entries?: TimelineEntry[]; total_spent?: number }) => {
         if (cancelled) return;
@@ -75,20 +112,33 @@ export default function ClientTimelinePanel({ customerId }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [open, fetched, customerId, activeSalonId, isReady]);
+  }, [
+    open,
+    fetched,
+    customerId,
+    activeSalonId,
+    isReady,
+    completedVisitsOnly,
+    excludeAppointmentId,
+  ]);
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-scz-dark p-6 space-y-4">
+    <div
+      className={
+        className ??
+        "rounded-2xl border border-white/10 bg-scz-dark p-6 space-y-4"
+      }
+    >
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!open)}
         aria-expanded={open}
         className="w-full flex items-end justify-between gap-3 text-left rounded-xl
  hover:bg-white/[0.03] transition -m-1 p-1"
       >
         <div className="min-w-0">
-          <p className="text-xs font-medium text-white/40">Storico salone</p>
-          <h3 className="mt-1 text-lg font-extrabold text-white">Timeline cliente</h3>
+          <p className="text-xs font-medium text-white/40">{eyebrow}</p>
+          <h3 className="mt-1 text-lg font-extrabold text-white">{title}</h3>
           {!open ? (
             <p className="mt-1 text-xs text-white/40">Apri per caricare lo storico</p>
           ) : null}
