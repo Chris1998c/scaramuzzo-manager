@@ -27,6 +27,11 @@ import {
   validateCartProductStock,
   type CashCatalogProduct,
 } from "@/lib/cassa/cashProductStock";
+import {
+  parseMoneyInput,
+  roundCents,
+} from "@/lib/cassa/cassaLinePricing";
+import { fetchActiveStaffForSalon } from "@/lib/staffForSalon";
 
 /* =======================
    TYPES
@@ -34,13 +39,19 @@ import {
 
 type PaymentMethod = "cash" | "card";
 
+type CashStaffOption = { id: number; name: string };
+
 type CashItem = {
   kind: "service" | "product";
   id: number;
   name: string;
+  /** Prezzo unitario vendita (modificabile). */
   unitPrice: number;
+  /** Prezzo listino di riferimento (catalogo / salvato). */
+  listPrice: number;
   qty: number;
-  discountEur: number; // UX: € per riga
+  /** Collaboratore effettivo (righe servizio) — salvato come ID. */
+  staffId: number | null;
   /** Accento tipo servizio (palette Agenda), solo kind=service */
   accentHex?: string;
 };
@@ -54,11 +65,14 @@ type CassaStatusResponse = {
   error?: string;
 };
 
-const round2 = (n: number) =>
-  Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const round2 = (n: number) => roundCents(n);
 const clamp = (n: number, min: number, max: number) =>
   Math.min(max, Math.max(min, n));
 const toNum = (v: any, fb = 0) => (Number.isFinite(Number(v)) ? Number(v) : fb);
+
+function lineGross(it: CashItem): number {
+  return round2(Math.max(0, it.unitPrice) * Math.max(1, Math.trunc(it.qty)));
+}
 
 /* =======================
    PAGE
@@ -78,14 +92,25 @@ export default function CassaPage() {
 
   const [services, setServices] = useState<any[]>([]);
   const [products, setProducts] = useState<CashCatalogProduct[]>([]);
+  const [staffOptions, setStaffOptions] = useState<CashStaffOption[]>([]);
 
   const [items, setItems] = useState<CashItem[]>([]);
   /** Evita che un secondo load (es. React Strict Mode in dev) sovrascriva il carrello con solo i servizi da appuntamento. */
   const initialCartSeededForAppointmentRef = useRef<number | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  /** Sconto cassa in € (fonte di verità per il totale). */
   const [globalDiscountEur, setGlobalDiscountEur] = useState(0);
+  /** % opzionale: se valorizzata scrive l’importo in `globalDiscountEur`. */
+  const [globalDiscountPct, setGlobalDiscountPct] = useState<number | null>(
+    null,
+  );
 
   const [closing, setClosing] = useState(false);
+  /** Tempi load (ms) per collaudo velocità — console + UI soft. */
+  const [loadPerfMs, setLoadPerfMs] = useState<{
+    linesReady: number | null;
+    catalogsReady: number | null;
+  }>({ linesReady: null, catalogsReady: null });
 
   // Cassa status
   const [cassaLoading, setCassaLoading] = useState(false);
@@ -132,8 +157,11 @@ useEffect(() => {
   let cancelled = false;
 
   async function load() {
+    const t0 =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
     setLoading(true);
     setError("");
+    setLoadPerfMs({ linesReady: null, catalogsReady: null });
 
     if (!Number.isFinite(appointmentId)) {
       setError("ID appuntamento non valido");
@@ -141,7 +169,7 @@ useEffect(() => {
       return;
     }
 
-    // 1) Appuntamento + righe servizi (con price salvato) + nome servizio
+    // 1) Solo appuntamento + righe (minimo per mostrare lo scontrino)
     const { data: a, error: aErr } = await supabase
       .from("appointments")
       .select(
@@ -150,6 +178,7 @@ useEffect(() => {
         appointment_services (
           id,
           service_id,
+          staff_id,
           price,
           service:service_id (
             id,
@@ -169,107 +198,165 @@ useEffect(() => {
       return;
     }
 
-    // 2) Cliente
-    let c = null;
-    if (a.customer_id) {
-      const { data: cd } = await supabase
-        .from("customers")
-        .select("first_name, last_name, phone")
-        .eq("id", a.customer_id)
-        .single();
-      c = cd ?? null;
-    }
+    if (cancelled) return;
 
-// 3) Catalogo cassa (dropdown): active + visible_in_cash + prezzi salone (fetchCashServices)
-const salonId = Number(a.salon_id);
-const asRows: any[] = Array.isArray(a.appointment_services) ? a.appointment_services : [];
+    const salonId = Number(a.salon_id);
+    const asRows: any[] = Array.isArray(a.appointment_services)
+      ? a.appointment_services
+      : [];
+    const headerStaffId = toNum(a.staff_id, 0) > 0 ? Number(a.staff_id) : null;
 
-const [cashRows, cashProducts] = await Promise.all([
-  fetchCashServices(supabase, salonId).catch((e) => {
-    console.error("fetchCashServices", e);
-    return [] as Awaited<ReturnType<typeof fetchCashServices>>;
-  }),
-  fetchCashProductsForSalon(supabase, salonId).catch((e) => {
-    console.error("fetchCashProductsForSalon", e);
-    return [] as CashCatalogProduct[];
-  }),
-]);
+    setAppointment(a);
 
-// 4) service_prices per righe appuntamento (fallback) anche se il servizio non è più nel catalogo cassa
-const apptServiceIds = asRows
-  .map((as: any) => Number(as.service_id))
-  .filter((x: number) => Number.isFinite(x) && x > 0);
-const priceLookupIds = [
-  ...new Set([...cashRows.map((s) => s.id), ...apptServiceIds]),
-];
-
-const priceMap = new Map<string, number>();
-if (Number.isFinite(salonId) && salonId > 0 && priceLookupIds.length) {
-  const { data: sp, error: spErr } = await supabase
-    .from("service_prices")
-    .select("service_id, price")
-    .eq("salon_id", salonId)
-    .in("service_id", priceLookupIds);
-
-  if (spErr) {
-    console.error("Errore service_prices", spErr);
-  } else {
-    (sp || []).forEach((p: any) => {
-      priceMap.set(String(p.service_id), Number(p.price));
-    });
-  }
-}
-
-const mergedServices = cashRows.map((s) => ({
-  id: s.id,
-  name: String(s.name ?? "Servizio"),
-  price: s.price,
-  active: true,
-  accent: agendaVisualFromServiceRow(s).accent,
-}));
-
-if (cancelled) return;
-
-setAppointment(a);
-setCustomer(c);
-setServices(mergedServices);
-setProducts(cashProducts);
-
-
-    // 5) Auto-popola righe: price = salvato, se 0 -> fallback da service_prices (se esiste)
+    // Righe editabili subito (senza attendere cataloghi / status cassa)
     if (initialCartSeededForAppointmentRef.current !== appointmentId) {
       initialCartSeededForAppointmentRef.current = appointmentId;
       if (asRows.length) {
-        const initialItems: CashItem[] = asRows.map((as: any) => {
-          const saved = toNum(as.price, 0);
-          const fallback = priceMap.get(String(as.service_id)) ?? 0;
-          const unitPrice = saved > 0 ? saved : fallback;
-
-          return {
-            kind: "service" as const,
-            id: Number(as.service_id),
-            name: String(as.service?.name ?? "Servizio"),
-            unitPrice,
-            qty: 1,
-            discountEur: 0,
-            accentHex: agendaVisualFromServiceRow(as.service ?? {}).accent,
-          };
-        });
-
-        setItems(initialItems);
+        setItems(
+          asRows.map((as: any) => {
+            const saved = toNum(as.price, 0);
+            const unitPrice = saved > 0 ? saved : 0;
+            const lineStaff =
+              toNum(as.staff_id, 0) > 0 ? Number(as.staff_id) : headerStaffId;
+            return {
+              kind: "service" as const,
+              id: Number(as.service_id),
+              name: String(as.service?.name ?? "Servizio"),
+              unitPrice,
+              listPrice: unitPrice,
+              qty: 1,
+              staffId: lineStaff,
+              accentHex: agendaVisualFromServiceRow(as.service ?? {}).accent,
+            };
+          }),
+        );
       } else {
         setItems([]);
       }
     }
 
-    // 6) Status cassa
-    if (Number.isFinite(salonId) && salonId > 0) {
-      refreshCassaStatus(salonId);
-    } else {
-      setCassa({ ok: false, is_open: false, error: "salon_id appuntamento non valido" });
+    const linesReadyMs = Math.round(
+      (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0,
+    );
+    setLoadPerfMs((p) => ({ ...p, linesReady: linesReadyMs }));
+    setLoading(false);
+    console.info("[cassa] lines_ready_ms", linesReadyMs, { appointmentId });
+
+    // 2) Cataloghi + cliente + staff + status in parallelo (non bloccano le righe)
+    type CashServiceRow = Awaited<ReturnType<typeof fetchCashServices>>[number];
+    const [customerRes, cashRows, cashProducts, staffRows] = await Promise.all([
+      a.customer_id
+        ? Promise.resolve(
+            supabase
+              .from("customers")
+              .select("first_name, last_name, phone")
+              .eq("id", a.customer_id)
+              .single(),
+          )
+            .then((r) => r.data ?? null)
+            .catch(() => null)
+        : Promise.resolve(null),
+      Number.isFinite(salonId) && salonId > 0
+        ? fetchCashServices(supabase, salonId).catch((e) => {
+            console.error("fetchCashServices", e);
+            return [] as CashServiceRow[];
+          })
+        : Promise.resolve([] as CashServiceRow[]),
+      Number.isFinite(salonId) && salonId > 0
+        ? fetchCashProductsForSalon(supabase, salonId).catch((e) => {
+            console.error("fetchCashProductsForSalon", e);
+            return [] as CashCatalogProduct[];
+          })
+        : Promise.resolve([] as CashCatalogProduct[]),
+      Number.isFinite(salonId) && salonId > 0
+        ? fetchActiveStaffForSalon(supabase, salonId, "id, name").catch((e) => {
+            console.error("fetchActiveStaffForSalon", e);
+            return [] as Record<string, unknown>[];
+          })
+        : Promise.resolve([] as Record<string, unknown>[]),
+    ]);
+
+    if (cancelled) return;
+
+    const priceFromCatalog = new Map<number, number>();
+    for (const s of cashRows) {
+      if (Number.isFinite(s.price)) priceFromCatalog.set(s.id, Number(s.price));
     }
 
-    setLoading(false);
+    // Solo ID appuntamento assenti dal catalogo cassa → una query prezzi mirata
+    const missingPriceIds = [
+      ...new Set(
+        asRows
+          .map((as: any) => Number(as.service_id))
+          .filter(
+            (id: number) =>
+              Number.isFinite(id) && id > 0 && !priceFromCatalog.has(id),
+          ),
+      ),
+    ];
+    if (missingPriceIds.length && Number.isFinite(salonId) && salonId > 0) {
+      const { data: sp, error: spErr } = await supabase
+        .from("service_prices")
+        .select("service_id, price")
+        .eq("salon_id", salonId)
+        .in("service_id", missingPriceIds);
+      if (spErr) console.error("Errore service_prices", spErr);
+      else {
+        for (const p of sp ?? []) {
+          priceFromCatalog.set(Number(p.service_id), Number(p.price));
+        }
+      }
+    }
+
+    if (cancelled) return;
+
+    setCustomer(customerRes);
+    setServices(
+      cashRows.map((s: CashServiceRow) => ({
+        id: s.id,
+        name: String(s.name ?? "Servizio"),
+        price: s.price,
+        active: true,
+        accent: agendaVisualFromServiceRow(s).accent,
+      })),
+    );
+    setProducts(cashProducts);
+    setStaffOptions(
+      staffRows
+        .map((r: Record<string, unknown>) => ({
+          id: Number(r.id),
+          name: String(r.name ?? `Staff #${r.id}`),
+        }))
+        .filter((r: CashStaffOption) => Number.isFinite(r.id) && r.id > 0),
+    );
+
+    // Completa listino/prezzo 0 sulle righe già seminate
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.kind !== "service") return it;
+        const catalog = priceFromCatalog.get(it.id);
+        if (catalog == null || !Number.isFinite(catalog)) return it;
+        const listPrice = catalog;
+        const unitPrice = it.unitPrice > 0 ? it.unitPrice : listPrice;
+        return { ...it, listPrice, unitPrice };
+      }),
+    );
+
+    const catalogsReadyMs = Math.round(
+      (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0,
+    );
+    setLoadPerfMs((p) => ({ ...p, catalogsReady: catalogsReadyMs }));
+    console.info("[cassa] catalogs_ready_ms", catalogsReadyMs, { appointmentId });
+
+    if (Number.isFinite(salonId) && salonId > 0) {
+      void refreshCassaStatus(salonId);
+    } else {
+      setCassa({
+        ok: false,
+        is_open: false,
+        error: "salon_id appuntamento non valido",
+      });
+    }
   }
 
   load();
@@ -356,6 +443,12 @@ setProducts(cashProducts);
         );
       }
 
+      const price = toNum(source?.price, 0);
+      const defaultStaff =
+        kind === "service" && toNum(appointment?.staff_id, 0) > 0
+          ? Number(appointment.staff_id)
+          : null;
+
       return [
         ...prev,
         {
@@ -364,9 +457,10 @@ setProducts(cashProducts);
           name: String(
             source?.name ?? (kind === "service" ? "Servizio" : "Prodotto"),
           ),
-          unitPrice: toNum(source?.price, 0),
+          unitPrice: price,
+          listPrice: price,
           qty: 1,
-          discountEur: 0,
+          staffId: defaultStaff,
           ...(kind === "service"
             ? {
                 accentHex:
@@ -384,12 +478,17 @@ setProducts(cashProducts);
     setItems((prev) =>
       prev.map((it, i) => {
         if (i !== idx) return it;
-        const next = { ...it, ...patch };
+        const next: CashItem = {
+          ...it,
+          ...patch,
+          listPrice: toNum(patch.listPrice ?? it.listPrice ?? it.unitPrice, 0),
+          staffId:
+            patch.staffId !== undefined
+              ? patch.staffId
+              : (it.staffId ?? null),
+        };
         next.qty = Math.max(1, Math.trunc(toNum(next.qty, 1)));
         next.unitPrice = Math.max(0, toNum(next.unitPrice, 0));
-        next.discountEur = Math.max(0, toNum(next.discountEur, 0));
-        const gross = next.unitPrice * next.qty;
-        if (next.discountEur > gross) next.discountEur = gross; // no negativi
         return next;
       }),
     );
@@ -411,8 +510,6 @@ setProducts(cashProducts);
           out[idx] = {
             ...prev,
             qty: prev.qty + row.qty,
-            // Manteniamo coerenza totale sommando gli sconti riga.
-            discountEur: prev.discountEur + row.discountEur,
           };
           continue;
         }
@@ -451,16 +548,38 @@ setProducts(cashProducts);
      TOTALI (UX)
   ======================= */
 
-  const subtotal = round2(
-    items.reduce((s, i) => {
-      const gross = i.unitPrice * i.qty;
-      const disc = Math.min(i.discountEur, gross);
-      return s + (gross - disc);
-    }, 0),
-  );
+  const subtotal = round2(items.reduce((s, i) => s + lineGross(i), 0));
 
-  const globalDisc = clamp(toNum(globalDiscountEur, 0), 0, subtotal);
+  // % attiva → importo derivato (niente setState in effect / niente Issue React)
+  const discountFromPct =
+    globalDiscountPct != null
+      ? round2(subtotal * (globalDiscountPct / 100))
+      : null;
+  const globalDisc = clamp(
+    discountFromPct != null ? discountFromPct : toNum(globalDiscountEur, 0),
+    0,
+    subtotal,
+  );
   const total = round2(Math.max(0, subtotal - globalDisc));
+
+  function applyGlobalDiscountPct(raw: string) {
+    const n = Number(String(raw).replace(",", "."));
+    if (!Number.isFinite(n) || String(raw).trim() === "") {
+      setGlobalDiscountPct(null);
+      return;
+    }
+    const pct = clamp(round2(n), 0, 100);
+    setGlobalDiscountPct(pct);
+    setGlobalDiscountEur(round2(subtotal * (pct / 100)));
+  }
+
+  function applyGlobalDiscountEur(raw: string) {
+    const parsed = parseMoneyInput(raw);
+    if (parsed == null) return;
+    // Override manuale € → prevale; la % si svuota
+    setGlobalDiscountPct(null);
+    setGlobalDiscountEur(Math.max(0, round2(parsed)));
+  }
   const isNotInSala =
     appointment?.status !== "in_sala" && appointment?.status !== "done";
 
@@ -518,20 +637,24 @@ setProducts(cashProducts);
 
     setClosing(true);
 
-    // Convertiamo sconti € -> % per API (backend lavora in percentuale)
-    const lines = buildSubmitItems(items).map((it) => {
-      const gross = it.unitPrice * it.qty;
-      const discEur = Math.min(it.discountEur, gross);
-      const discountPct = gross > 0 ? (discEur / gross) * 100 : 0;
-      return {
-        kind: it.kind,
-        id: it.id,
-        qty: Math.max(1, Math.trunc(it.qty)),
-        discount: Number(discountPct.toFixed(4)), // %
-      };
-    });
+    const closeStartedAt =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
 
-    const globalDiscountPct = subtotal > 0 ? (globalDisc / subtotal) * 100 : 0;
+    // unit_price + staff_id; sconto solo a livello cassa (global_discount %)
+    const lines = buildSubmitItems(items).map((it) => ({
+      kind: it.kind,
+      id: it.id,
+      qty: Math.max(1, Math.trunc(it.qty)),
+      unit_price: round2(it.unitPrice),
+      discount: 0,
+      discount_eur: 0,
+      ...(it.kind === "service" && it.staffId != null
+        ? { staff_id: it.staffId }
+        : {}),
+    }));
+
+    const globalDiscountPctForApi =
+      subtotal > 0 ? Number(((globalDisc / subtotal) * 100).toFixed(4)) : 0;
 
     try {
       const res = await fetch("/api/cassa/close", {
@@ -540,9 +663,17 @@ setProducts(cashProducts);
         body: JSON.stringify({
           appointment_id: appointment.id,
           payment_method: paymentMethod,
-          global_discount: Number(globalDiscountPct.toFixed(4)), // %
+          global_discount: globalDiscountPctForApi,
           lines,
         }),
+      });
+
+      const closeApiMs = Math.round(
+        (typeof performance !== "undefined" ? performance.now() : Date.now()) -
+          closeStartedAt,
+      );
+      console.info("[cassa] close_api_ms", closeApiMs, {
+        appointmentId: appointment.id,
       });
 
       const data = await res.json();
@@ -683,6 +814,14 @@ setProducts(cashProducts);
           <p className="text-sm text-white/50 truncate">
             {salonName ?? `Salone #${appointment?.salon_id}`}
           </p>
+          {loadPerfMs.linesReady != null && (
+            <p className="text-[10px] text-white/30 tabular-nums">
+              Righe {loadPerfMs.linesReady}ms
+              {loadPerfMs.catalogsReady != null
+                ? ` · cataloghi ${loadPerfMs.catalogsReady}ms`
+                : ""}
+            </p>
+          )}
         </div>
         <div className="shrink-0 text-left sm:text-right rounded-xl border border-[#f3d8b6]/30 bg-[#f3d8b6]/10 px-4 py-3">
           <div className="text-xs text-[#f3d8b6]/80">Totale</div>
@@ -875,34 +1014,37 @@ setProducts(cashProducts);
           </div>
         </div>
 
-        <div className="overflow-x-auto max-h-[420px] md:max-h-[480px] overflow-y-auto">
-          <table className="min-w-[720px] md:min-w-[800px] w-full text-sm">
+        <div className="max-h-[420px] md:max-h-[480px] overflow-y-auto">
+          <table className="w-full table-fixed text-sm">
+            <colgroup>
+              <col className="w-[18%]" />
+              <col className="w-[26%]" />
+              <col className="w-[10%]" />
+              <col className="w-[16%]" />
+              <col className="w-[14%]" />
+              <col className="w-[16%]" />
+            </colgroup>
             <thead>
               <tr className="bg-black/30">
-                <th className="px-4 py-3 text-xs font-medium border-b border-white/10 text-left text-white/90 w-[90px]">Tipo</th>
-                <th className="px-4 py-3 text-xs font-medium border-b border-white/10 text-left text-white/90 min-w-[160px]">Nome</th>
-                <th className="px-4 py-3 text-xs font-medium border-b border-white/10 text-right text-white/90 w-[70px]">Qtà</th>
-                <th className="px-4 py-3 text-xs font-medium border-b border-white/10 text-right text-white/90 w-[100px]">Prezzo unit.</th>
-                <th className="px-4 py-3 text-xs font-medium border-b border-white/10 text-right text-white/90 w-[90px]">Sconto €</th>
-                <th className="px-4 py-3 text-xs font-medium border-b border-white/10 text-right text-[#f3d8b6] w-[100px]">Totale riga</th>
-                <th className="px-4 py-3 text-xs font-medium border-b border-white/10 text-right text-white/50 w-[100px]">Azioni</th>
+                <th className="px-2 py-2.5 text-[11px] font-medium border-b border-white/10 text-left text-white/90">Nome</th>
+                <th className="px-2 py-2.5 text-[11px] font-medium border-b border-white/10 text-left text-white/90">Collaboratore</th>
+                <th className="px-2 py-2.5 text-[11px] font-medium border-b border-white/10 text-right text-white/90">Qtà</th>
+                <th className="px-2 py-2.5 text-[11px] font-medium border-b border-white/10 text-right text-white/90">Prezzo</th>
+                <th className="px-2 py-2.5 text-[11px] font-medium border-b border-white/10 text-right text-[#f3d8b6]">Totale</th>
+                <th className="px-2 py-2.5 text-[11px] font-medium border-b border-white/10 text-right text-white/50">Azioni</th>
               </tr>
             </thead>
             <tbody>
               {items.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-16 text-center">
+                  <td colSpan={6} className="px-4 py-16 text-center">
                     <div className="text-white/40 text-sm font-medium">Nessuna riga nel conto</div>
  </td>
  </tr>
  ) : (
  items.map((it, idx) => {
- const gross = it.unitPrice * it.qty;
- const disc = Math.min(it.discountEur, gross);
- const lineTotal = Math.max(0, gross - disc);
- const discPct = gross > 0 ? (disc / gross) * 100 : 0;
+ const lineTotal = lineGross(it);
  const warnZero = it.unitPrice === 0;
- const warnHighDisc = discPct > 50;
  const warnQty = it.qty > 99;
  const catalogProduct =
  it.kind === "product" ? productById.get(it.id) : undefined;
@@ -939,99 +1081,114 @@ setProducts(cashProducts);
                           : undefined
                       }
                     >
-                      <td className="px-4 py-3 align-middle">
-                        <span
-                          className={`inline-block text-[11px] font-medium px-2.5 py-1 rounded-lg ${
-                            it.kind === "service"
-                              ? "bg-blue-500/20 text-blue-300 border border-blue-500/30"
-                              : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                          }`}
-                        >
-                          {it.kind === "service" ? "Servizio" : "Prodotto"}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-white/95 align-middle">
-                        <span className="text-[#f3d8b6] drop-shadow-sm">{it.name}</span>
-                        {(warnZero || warnHighDisc || warnQty || warnStock || stockStatus) && (
-                          <div className="flex flex-wrap gap-1 mt-1">
- {it.kind === "product" && stockStatus && (
-                              <span
-                                className={`text-[10px] px-1.5 py-0.5 rounded-lg ${
-                                  stockStatus === "out"
-                                    ? "text-red-200/90 bg-red-500/15"
-                                    : stockStatus === "low"
-                                      ? "text-amber-200/90 bg-amber-500/15"
-                                      : "text-emerald-200/90 bg-emerald-500/15"
-                                }`}
-                              >
-                                {cashProductStockLabel(stockStatus)} ·{" "}
-                                {catalogProduct!.stockQty % 1 === 0
-                                  ? Math.trunc(catalogProduct!.stockQty)
-                                  : catalogProduct!.stockQty.toFixed(1)}{" "}
-                                pz
-                              </span>
-                            )}
-                            {warnStock && (
-                              <span className="text-[10px] text-red-200/90 bg-red-500/15 px-1.5 py-0.5 rounded-lg">
-                                Giacenza insufficiente
-                              </span>
-                            )}
-                            {warnZero && (
-                              <span className="text-[10px] text-amber-400/90 bg-amber-500/10 px-1.5 py-0.5 rounded-lg">Prezzo 0</span>
-                            )}
-                            {warnHighDisc && (
-                              <span className="text-[10px] text-amber-400/90 bg-amber-500/10 px-1.5 py-0.5 rounded-lg">Sconto alto</span>
-                            )}
-                            {warnQty && (
-                              <span className="text-[10px] text-amber-400/90 bg-amber-500/10 px-1.5 py-0.5 rounded-lg">Qtà alta</span>
+                      <td className="px-2 py-2 align-middle">
+                        <div className="flex items-start gap-1.5 min-w-0">
+                          <span
+                            className={`mt-0.5 shrink-0 text-[9px] font-semibold px-1.5 py-0.5 rounded ${
+                              it.kind === "service"
+                                ? "bg-blue-500/20 text-blue-300"
+                                : "bg-emerald-500/20 text-emerald-300"
+                            }`}
+                          >
+                            {it.kind === "service" ? "S" : "P"}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-[#f3d8b6] text-[13px]">
+                              {it.name}
+                            </div>
+                            {(warnZero || warnQty || warnStock || stockStatus) && (
+                              <div className="flex flex-wrap gap-1 mt-0.5">
+                                {it.kind === "product" && stockStatus && (
+                                  <span className="text-[9px] text-white/50">
+                                    {cashProductStockLabel(stockStatus)}
+                                  </span>
+                                )}
+                                {warnStock && (
+                                  <span className="text-[9px] text-red-300">Giacenza</span>
+                                )}
+                                {warnZero && (
+                                  <span className="text-[9px] text-amber-300">Prezzo 0</span>
+                                )}
+                              </div>
                             )}
                           </div>
+                        </div>
+                      </td>
+                      <td className="px-2 py-2 text-left align-middle">
+                        {it.kind === "service" ? (
+                          <select
+                            value={it.staffId ?? ""}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              updateItem(idx, {
+                                staffId: v === "" ? null : Number(v),
+                              });
+                            }}
+                            className="w-full bg-black/40 border border-white/10 rounded-lg py-1.5 px-1.5 text-[11px] font-medium text-white focus:border-[#f3d8b6]/50 outline-none"
+                          >
+                            <option value="">—</option>
+                            {staffOptions.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="text-white/30 text-xs">—</span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right align-middle">
- <input
- type="number"
+                      <td className="px-1 py-2 text-right align-middle">
+                        <input
+                          type="number"
                           min={1}
                           value={it.qty}
                           onChange={(e) =>
-                            updateItem(idx, { qty: Math.max(1, Number(e.target.value) || 1) })
+                            updateItem(idx, {
+                              qty: Math.max(1, Number(e.target.value) || 1),
+                            })
                           }
-                          className="w-14 bg-black/40 border border-white/10 rounded-xl py-2 text-center text-sm font-bold text-white focus:border-[#f3d8b6]/50 outline-none"
+                          className="w-11 bg-black/40 border border-white/10 rounded-lg py-1.5 text-center text-sm font-bold text-white focus:border-[#f3d8b6]/50 outline-none"
                         />
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-white/80 align-middle">
-                        € {it.unitPrice.toFixed(2)}
-                      </td>
-                      <td className="px-4 py-3 text-right align-middle">
- <input
- type="number"
- min={0}
- step="0.5"
-                          value={it.discountEur}
-                          onChange={(e) =>
-                            updateItem(idx, { discountEur: Math.max(0, Number(e.target.value) || 0) })
-                          }
-                          className="w-20 bg-black/40 border border-white/10 rounded-xl py-2 text-center text-sm font-bold text-red-300/90 focus:border-red-400/50 outline-none"
+                      <td className="px-1 py-2 text-right align-middle">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={String(it.unitPrice)}
+                          onChange={(e) => {
+                            const parsed = parseMoneyInput(e.target.value);
+                            if (parsed == null) return;
+                            updateItem(idx, {
+                              unitPrice: Math.max(0, round2(parsed)),
+                            });
+                          }}
+                          className="w-full max-w-[4.75rem] ml-auto block bg-black/40 border border-white/10 rounded-lg py-1.5 text-center text-sm font-bold text-white focus:border-[#f3d8b6]/50 outline-none"
                         />
+                        {it.listPrice > 0 &&
+                          Math.abs(it.listPrice - it.unitPrice) > 0.001 && (
+                            <div className="mt-0.5 text-[9px] text-white/35">
+                              list. {it.listPrice.toFixed(2)}
+                            </div>
+                          )}
                       </td>
-                      <td className="px-4 py-3 text-right font-extrabold text-[#f3d8b6] align-middle">
-                        € {lineTotal.toFixed(2)}
+                      <td className="px-2 py-2 text-right font-extrabold text-[#f3d8b6] align-middle tabular-nums text-[13px]">
+                        {lineTotal.toFixed(2)}
                       </td>
-                      <td className="px-4 py-3 text-right align-middle">
-                        <div className="flex items-center justify-end gap-1">
+                      <td className="px-1 py-2 text-right align-middle">
+                        <div className="flex items-center justify-end gap-0.5">
                           <button
                             onClick={() => duplicateItem(idx)}
-                            className="w-9 h-9 flex items-center justify-center rounded-xl border border-white/10 text-white/60 hover:bg-white/10 hover:text-[#f3d8b6] transition-all"
- title="Duplica riga"
+                            className="w-8 h-8 flex items-center justify-center rounded-lg border border-white/10 text-white/60 hover:bg-white/10 hover:text-[#f3d8b6] transition-all"
+                            title="Duplica riga"
                           >
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
+                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
                           </button>
                           <button
                             onClick={() => removeItem(idx)}
-                            className="w-9 h-9 flex items-center justify-center rounded-xl border border-red-500/20 text-red-400/80 hover:bg-red-500/20 hover:text-red-300 transition-all"
- title="Elimina"
+                            className="w-8 h-8 flex items-center justify-center rounded-lg border border-red-500/20 text-red-400/80 hover:bg-red-500/20 hover:text-red-300 transition-all"
+                            title="Elimina"
                           >
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
                           </button>
                         </div>
                       </td>
@@ -1072,25 +1229,57 @@ setProducts(cashProducts);
               {globalDisc > 0 ? ` · sconto € ${globalDisc.toFixed(2)}` : null}
             </div>
           </div>
-          <div className="max-w-xs">
-            <label
-              htmlFor="cassa-sconto"
-              className="text-xs text-white/50 block"
-            >
-              Sconto cassa (€)
-            </label>
-            <input
-              id="cassa-sconto"
-              type="number"
-              min={0}
-              step="0.5"
-              value={globalDiscountEur}
-              onChange={(e) =>
-                setGlobalDiscountEur(Math.max(0, Number(e.target.value) || 0))
-              }
-              className={`${sczField} mt-1 font-semibold tabular-nums`}
-              placeholder="0,00"
-            />
+          <div className="max-w-md">
+            <div className="text-xs text-white/50 mb-1">Sconto cassa</div>
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-28">
+                <label
+                  htmlFor="cassa-sconto-pct"
+                  className="text-[10px] text-white/40 block"
+                >
+                  %
+                </label>
+                <input
+                  id="cassa-sconto-pct"
+                  type="text"
+                  inputMode="decimal"
+                  value={globalDiscountPct == null ? "" : String(globalDiscountPct)}
+                  onChange={(e) => {
+                    if (e.target.value.trim() === "") {
+                      setGlobalDiscountPct(null);
+                      return;
+                    }
+                    applyGlobalDiscountPct(e.target.value);
+                  }}
+                  className={`${sczField} mt-1 font-semibold tabular-nums`}
+                  placeholder="—"
+                />
+              </div>
+              <div className="w-36">
+                <label
+                  htmlFor="cassa-sconto"
+                  className="text-[10px] text-white/40 block"
+                >
+                  €
+                </label>
+                <input
+                  id="cassa-sconto"
+                  type="text"
+                  inputMode="decimal"
+                  value={String(globalDisc)}
+                  onChange={(e) => {
+                    if (e.target.value.trim() === "") {
+                      setGlobalDiscountPct(null);
+                      setGlobalDiscountEur(0);
+                      return;
+                    }
+                    applyGlobalDiscountEur(e.target.value);
+                  }}
+                  className={`${sczField} mt-1 font-semibold tabular-nums`}
+                  placeholder="0,00"
+                />
+              </div>
+            </div>
             {globalDiscountEur > subtotal ? (
               <p className="mt-1 text-xs text-amber-300/90">
                 Limitato a € {globalDisc.toFixed(2)}

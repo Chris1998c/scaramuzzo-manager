@@ -31,7 +31,9 @@ vi.mock("@/lib/printBridgeHealth", () => ({
 type SeedIds = {
   salonId: number;
   staffId: number;
+  staffIdB: number;
   serviceId: number;
+  serviceIdB: number;
   productId: number;
   customerId: string;
   userId: string;
@@ -107,11 +109,12 @@ function cleanup(ids: SeedIds) {
     DELETE FROM public.product_stock WHERE salon_id = ${ids.salonId} AND product_id = ${ids.productId};
     DELETE FROM public.cash_sessions WHERE salon_id = ${ids.salonId};
     DELETE FROM public.fiscal_profiles WHERE salon_id = ${ids.salonId};
-    DELETE FROM public.service_prices WHERE salon_id = ${ids.salonId} AND service_id = ${ids.serviceId};
+    DELETE FROM public.service_prices WHERE salon_id = ${ids.salonId}
+      AND service_id IN (${ids.serviceId}, ${ids.serviceIdB});
     DELETE FROM public.products WHERE id = ${ids.productId};
-    DELETE FROM public.services WHERE id = ${ids.serviceId};
-    DELETE FROM public.staff_salons WHERE staff_id = ${ids.staffId};
-    DELETE FROM public.staff WHERE id = ${ids.staffId};
+    DELETE FROM public.services WHERE id IN (${ids.serviceId}, ${ids.serviceIdB});
+    DELETE FROM public.staff_salons WHERE staff_id IN (${ids.staffId}, ${ids.staffIdB});
+    DELETE FROM public.staff WHERE id IN (${ids.staffId}, ${ids.staffIdB});
     DELETE FROM public.customers WHERE id = '${ids.customerId}';
     DELETE FROM auth.users WHERE id = '${ids.userId}';
     DELETE FROM public.salons WHERE id = ${ids.salonId};
@@ -149,22 +152,26 @@ function seed(ids: SeedIds) {
 
     INSERT INTO public.staff (
       id, salon_id, name, role, active, staff_code, mobile_enabled
-    ) VALUES (
-      ${ids.staffId}, ${ids.salonId}, 'Close Route Staff', 'stylist', true, 'CLOSE-${ids.salonId}', false
-    );
+    ) VALUES
+      (${ids.staffId}, ${ids.salonId}, 'Close Route Staff A', 'stylist', true, 'CLOSE-A-${ids.salonId}', false),
+      (${ids.staffIdB}, ${ids.salonId}, 'Close Route Staff B', 'stylist', true, 'CLOSE-B-${ids.salonId}', false);
 
     INSERT INTO public.staff_salons (staff_id, salon_id)
-    VALUES (${ids.staffId}, ${ids.salonId});
+    VALUES
+      (${ids.staffId}, ${ids.salonId}),
+      (${ids.staffIdB}, ${ids.salonId});
 
     INSERT INTO public.services (
       id, name, price, duration, active, duration_active, duration_processing,
       need_processing, vat_rate, is_active, visible_in_agenda, visible_in_cash, visible_in_customer_app
-    ) VALUES (
-      ${ids.serviceId}, 'Close Service', 30, 30, true, 30, 0, false, 22, true, true, true, false
-    );
+    ) VALUES
+      (${ids.serviceId}, 'Erbe Botaniche', 80, 30, true, 30, 0, false, 22, true, true, true, false),
+      (${ids.serviceIdB}, 'Piega', 30, 30, true, 30, 0, false, 22, true, true, true, false);
 
     INSERT INTO public.service_prices (salon_id, service_id, price)
-    VALUES (${ids.salonId}, ${ids.serviceId}, 30);
+    VALUES
+      (${ids.salonId}, ${ids.serviceId}, 80),
+      (${ids.salonId}, ${ids.serviceIdB}, 30);
 
     INSERT INTO public.products (
       id, name, unit, price, active, vat_rate
@@ -209,18 +216,31 @@ function seed(ids: SeedIds) {
     INSERT INTO public.appointment_services (
       appointment_id, service_id, staff_id, start_time, duration_minutes, price, vat_rate,
       duration_active, duration_processing, need_processing
-    ) VALUES (
-      ${ids.appointmentId},
-      ${ids.serviceId},
-      ${ids.staffId},
-      '2026-12-02 10:00:00',
-      30,
-      30,
-      22,
-      30,
-      0,
-      false
-    );
+    ) VALUES
+      (
+        ${ids.appointmentId},
+        ${ids.serviceId},
+        ${ids.staffId},
+        '2026-12-02 10:00:00',
+        30,
+        80,
+        22,
+        30,
+        0,
+        false
+      ),
+      (
+        ${ids.appointmentId},
+        ${ids.serviceIdB},
+        ${ids.staffIdB},
+        '2026-12-02 10:30:00',
+        30,
+        30,
+        22,
+        30,
+        0,
+        false
+      );
   `);
 }
 
@@ -244,7 +264,9 @@ describe("POST /api/cassa/close local idempotency", () => {
   const ids: SeedIds = {
     salonId: 840000 + base,
     staffId: 850000 + base,
+    staffIdB: 851000 + base,
     serviceId: 860000 + base,
+    serviceIdB: 861000 + base,
     productId: 870000 + base,
     customerId: randomUUID(),
     userId: randomUUID(),
@@ -352,12 +374,46 @@ describe("POST /api/cassa/close local idempotency", () => {
     const appointmentFirst = await postClose({
       appointment_id: ids.appointmentId,
       payment_method: "cash",
-      lines: [{ kind: "service", id: ids.serviceId, qty: 1 }],
+      lines: [
+        {
+          kind: "service",
+          id: ids.serviceId,
+          qty: 1,
+          unit_price: 69,
+          discount_eur: 10,
+          staff_id: ids.staffId,
+        },
+        {
+          kind: "service",
+          id: ids.serviceIdB,
+          qty: 1,
+          unit_price: 30,
+          discount_eur: 0,
+          staff_id: ids.staffIdB,
+        },
+      ],
     });
     const appointmentSecond = await postClose({
       appointment_id: ids.appointmentId,
       payment_method: "cash",
-      lines: [{ kind: "service", id: ids.serviceId, qty: 1 }],
+      lines: [
+        {
+          kind: "service",
+          id: ids.serviceId,
+          qty: 1,
+          unit_price: 69,
+          discount_eur: 10,
+          staff_id: ids.staffId,
+        },
+        {
+          kind: "service",
+          id: ids.serviceIdB,
+          qty: 1,
+          unit_price: 30,
+          discount_eur: 0,
+          staff_id: ids.staffIdB,
+        },
+      ],
     });
     expect(appointmentFirst.status).toBe(200);
     expect(appointmentSecond.status).toBe(200);
@@ -373,5 +429,76 @@ describe("POST /api/cassa/close local idempotency", () => {
           (SELECT coalesce(sale_id::text, '') FROM public.appointments WHERE id = ${ids.appointmentId});
       `),
     ).toBe(`1,1,${appointmentFirst.json.sale_id}`);
+
+    // Persistenza: prezzo override, sconto €, due collaboratori, totale 59+30=89
+    expect(
+      q(`
+        SELECT
+          s.total_amount::text || '|' ||
+          string_agg(
+            si.service_id::text || ':' || si.staff_id::text || ':' || si.price::text || ':' || si.discount::text,
+            ',' ORDER BY si.service_id
+          )
+        FROM public.sales s
+        JOIN public.sale_items si ON si.sale_id = s.id
+        WHERE s.id = ${Number(appointmentFirst.json.sale_id)}
+        GROUP BY s.total_amount;
+      `),
+    ).toBe(
+      `89.00|${ids.serviceId}:${ids.staffId}:69.00:10.00,${ids.serviceIdB}:${ids.staffIdB}:30.00:0.00`,
+    );
+
+    // Payload fiscale allineato agli importi vendita
+    expect(
+      q(`
+        SELECT payload->>'total_amount'
+        FROM public.fiscal_print_jobs
+        WHERE sale_id = ${Number(appointmentFirst.json.sale_id)}
+        LIMIT 1;
+      `),
+    ).toBe("89");
+  });
+
+  it("rifiuta collaboratore non autorizzato per la sede", async () => {
+    const foreignSalon = ids.salonId + 9;
+    const foreignStaff = ids.staffIdB + 777;
+    q(`
+      INSERT INTO public.salons (id, name)
+      VALUES (${foreignSalon}, 'Foreign Salon ${foreignSalon}')
+      ON CONFLICT (id) DO NOTHING;
+      INSERT INTO public.staff (
+        id, salon_id, name, role, active, staff_code, mobile_enabled
+      ) VALUES (
+        ${foreignStaff}, ${foreignSalon}, 'Foreign Staff', 'stylist', true, 'FOREIGN-${ids.salonId}', false
+      )
+      ON CONFLICT (id) DO NOTHING;
+      INSERT INTO public.staff_salons (staff_id, salon_id)
+      VALUES (${foreignStaff}, ${foreignSalon})
+      ON CONFLICT DO NOTHING;
+    `);
+    try {
+      const res = await postClose({
+        appointment_id: ids.appointmentId,
+        payment_method: "cash",
+        lines: [
+          {
+            kind: "service",
+            id: ids.serviceId,
+            qty: 1,
+            unit_price: 69,
+            discount_eur: 10,
+            staff_id: foreignStaff,
+          },
+        ],
+      });
+      expect(res.status).toBe(403);
+      expect(String(res.json.error || "")).toMatch(/collaboratore/i);
+    } finally {
+      q(`
+        DELETE FROM public.staff_salons WHERE staff_id = ${foreignStaff};
+        DELETE FROM public.staff WHERE id = ${foreignStaff};
+        DELETE FROM public.salons WHERE id = ${foreignSalon};
+      `);
+    }
   });
 });
