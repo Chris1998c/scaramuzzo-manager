@@ -6,7 +6,9 @@ import { checkPrintBridgeReachable } from "@/lib/printBridgeHealth";
 import { getUserAccess } from "@/lib/getUserAccess";
 import { mapCassaStockRpcError } from "@/lib/cassa/cassaStockError";
 import { appointmentCheckoutIdempotencyKey } from "@/lib/cassa/appointmentCheckoutIdempotency";
+import { resolveSaleLineAmounts, roundCents } from "@/lib/cassa/cassaLinePricing";
 import { allocateSaleGlobalDiscount } from "@/lib/reports/allocateSaleGlobalDiscount";
+import { fetchActiveStaffIdsForSalon } from "@/lib/staffForSalon";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,7 +20,11 @@ type CloseLineInput = {
   kind: LineKind;
   id: number;
   qty: number;
-  discount?: number; // % (0-100) per riga
+  discount?: number; // % (0-100) per riga (legacy / compat)
+  /** Sconto riga in €; se presente prevale su `discount` %. */
+  discount_eur?: number;
+  /** Override prezzo unitario vendita; se assente usa listino. */
+  unit_price?: number;
   staff_id?: number | null;
 };
 
@@ -27,6 +33,8 @@ type NormalizedCloseLine = {
   id: number;
   qty: number;
   discountPct: number;
+  discountEur: number | null;
+  unitPriceOverride: number | null;
   /** Da payload client; risoluzione finale avviene più sotto. */
   staff_id: number | null;
 };
@@ -66,8 +74,7 @@ const toInt = (x: unknown, fb = NaN) => {
 const clamp = (n: number, min: number, max: number) =>
   Math.min(max, Math.max(min, n));
 
-const round2 = (n: number) =>
-  Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const round2 = (n: number) => roundCents(n);
 
 const errMsg = (e: unknown) => {
   if (!e) return "unknown";
@@ -125,13 +132,27 @@ function normalizeLines(body: CloseBody): NormalizedCloseLine[] {
         : []) ?? [];
 
   return raw
-    .map((l) => ({
-      kind: l?.kind,
-      id: toInt(l?.id, NaN),
-      qty: Math.floor(toNumber(l?.qty, NaN)),
-      discountPct: clamp(toNumber(l?.discount ?? 0, 0), 0, 100),
-      staff_id: normalizeOptionalStaffId(l?.staff_id),
-    }))
+    .map((l) => {
+      const discountEurRaw =
+        l?.discount_eur === undefined || l?.discount_eur === null
+          ? NaN
+          : toNumber(l.discount_eur, NaN);
+      const hasDiscountEur = Number.isFinite(discountEurRaw) && discountEurRaw >= 0;
+      const unitPriceRaw =
+        l?.unit_price === undefined || l?.unit_price === null
+          ? NaN
+          : toNumber(l.unit_price, NaN);
+      const hasUnitPrice = Number.isFinite(unitPriceRaw) && unitPriceRaw >= 0;
+      return {
+        kind: l?.kind,
+        id: toInt(l?.id, NaN),
+        qty: Math.floor(toNumber(l?.qty, NaN)),
+        discountPct: clamp(toNumber(l?.discount ?? 0, 0), 0, 100),
+        discountEur: hasDiscountEur ? round2(discountEurRaw) : null,
+        unitPriceOverride: hasUnitPrice ? round2(unitPriceRaw) : null,
+        staff_id: normalizeOptionalStaffId(l?.staff_id),
+      };
+    })
     .filter(
       (l) =>
         (l.kind === "service" || l.kind === "product") &&
@@ -770,25 +791,29 @@ export async function POST(req: Request) {
       );
     }
 
-    // 7) TOTALI
+    // 7) TOTALI (listino obbligatorio come riferimento; unit_price client = override vendita)
     let subtotal = 0;
     let totalDiscount = 0;
 
     const computedItems: ComputedSaleLine[] = lines.map((l) => {
-      const rawUnit =
+      const catalogUnit =
         l.kind === "service" ? servicePriceMap.get(l.id) : prodMap.get(l.id);
-      const unitPrice = toNumber(rawUnit, NaN);
+      const catalogPrice = toNumber(catalogUnit, NaN);
 
-      if (!Number.isFinite(unitPrice)) {
+      if (!Number.isFinite(catalogPrice)) {
         throw new Error(`${l.kind} ID ${l.id} senza prezzo valido`);
       }
 
-      const gross = round2(unitPrice * l.qty);
-      const lineDisc = round2(gross * (l.discountPct / 100));
-      const net = round2(gross - lineDisc);
+      const amounts = resolveSaleLineAmounts({
+        catalogPrice,
+        unitPriceOverride: l.unitPriceOverride,
+        qty: l.qty,
+        discountEur: l.discountEur,
+        discountPct: l.discountPct,
+      });
 
-      subtotal = round2(subtotal + net);
-      totalDiscount = round2(totalDiscount + lineDisc);
+      subtotal = round2(subtotal + amounts.net);
+      totalDiscount = round2(totalDiscount + amounts.lineDisc);
 
       const vatRate =
         l.kind === "service"
@@ -797,9 +822,9 @@ export async function POST(req: Request) {
 
       return {
         ...l,
-        unitPrice,
-        lineDisc,
-        net,
+        unitPrice: amounts.unitPrice,
+        lineDisc: amounts.lineDisc,
+        net: amounts.net,
         vatRate,
       };
     });
@@ -869,6 +894,31 @@ export async function POST(req: Request) {
       appointmentServiceLines,
       operatorStaffId,
     });
+
+    const payloadStaffIds = [
+      ...new Set(
+        lines
+          .map((l) => l.staff_id)
+          .filter((id): id is number => id != null && id > 0),
+      ),
+    ];
+    if (payloadStaffIds.length) {
+      const allowedStaffIds = await fetchActiveStaffIdsForSalon(
+        supabaseAdmin,
+        salonId,
+      );
+      const allowed = new Set(allowedStaffIds);
+      const invalid = payloadStaffIds.filter((id) => !allowed.has(id));
+      if (invalid.length) {
+        return NextResponse.json(
+          {
+            error:
+              "Il collaboratore selezionato non è disponibile per questo salone.",
+          },
+          { status: 403 },
+        );
+      }
+    }
 
     const pItems = computedItems.map((l, index) => ({
       kind: l.kind,
