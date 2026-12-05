@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   cassaCheckoutDraftKey,
   clearCassaCheckoutDraft,
+  mergeCassaDraftWithAppointmentServices,
   parseCassaCheckoutDraft,
   readCassaCheckoutDraft,
   writeCassaCheckoutDraft,
@@ -114,5 +115,100 @@ describe("cassaCheckoutDraft", () => {
     );
     clearCassaCheckoutDraft(parts, storage);
     expect(readCassaCheckoutDraft(parts, storage)).toBeNull();
+  });
+
+  it("merge: aggiunge Colore da Agenda e conserva prezzo/staff bozza + prodotto", () => {
+    const merged = mergeCassaDraftWithAppointmentServices({
+      draftItems: [
+        {
+          kind: "service",
+          id: 10,
+          name: "Piega",
+          unitPrice: 22,
+          listPrice: 25,
+          qty: 1,
+          staffId: 201,
+        },
+        {
+          kind: "product",
+          id: 7,
+          name: "Shampoo",
+          unitPrice: 12,
+          listPrice: 15,
+          qty: 1,
+          staffId: null,
+        },
+      ],
+      appointmentServices: [
+        {
+          service_id: 10,
+          name: "Piega",
+          unitPrice: 25,
+          listPrice: 25,
+          staffId: 999,
+        },
+        {
+          service_id: 20,
+          name: "Colore",
+          unitPrice: 55,
+          listPrice: 55,
+          staffId: 201,
+        },
+      ],
+    });
+    expect(merged.addedServiceIds).toEqual([20]);
+    expect(merged.addedServiceNames).toEqual(["Colore"]);
+    expect(merged.orphanDraftServiceIds).toEqual([]);
+    expect(merged.items).toHaveLength(3);
+    expect(merged.items[0]).toMatchObject({
+      kind: "service",
+      id: 10,
+      unitPrice: 22,
+      staffId: 201,
+    });
+    expect(merged.items[1]).toMatchObject({
+      kind: "service",
+      id: 20,
+      name: "Colore",
+      unitPrice: 55,
+    });
+    expect(merged.items[2]).toMatchObject({ kind: "product", id: 7 });
+  });
+
+  it("merge: non elimina in silenzio un servizio rimosso da Agenda", () => {
+    const merged = mergeCassaDraftWithAppointmentServices({
+      draftItems: [
+        {
+          kind: "service",
+          id: 10,
+          name: "Piega",
+          unitPrice: 22,
+          listPrice: 25,
+          qty: 1,
+          staffId: 201,
+        },
+        {
+          kind: "service",
+          id: 20,
+          name: "Colore",
+          unitPrice: 50,
+          listPrice: 55,
+          qty: 1,
+          staffId: 201,
+        },
+      ],
+      appointmentServices: [
+        {
+          service_id: 10,
+          name: "Piega",
+          unitPrice: 25,
+          listPrice: 25,
+          staffId: 201,
+        },
+      ],
+    });
+    expect(merged.orphanDraftServiceIds).toEqual([20]);
+    expect(merged.items.map((i) => i.id)).toEqual([10, 20]);
+    expect(merged.items[1]?.unitPrice).toBe(50);
   });
 });

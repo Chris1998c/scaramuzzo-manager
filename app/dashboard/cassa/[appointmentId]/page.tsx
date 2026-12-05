@@ -33,6 +33,7 @@ import {
 } from "@/lib/cassa/cassaLinePricing";
 import {
   clearCassaCheckoutDraft,
+  mergeCassaDraftWithAppointmentServices,
   readCassaCheckoutDraft,
   writeCassaCheckoutDraft,
   type CassaDraftKeyParts,
@@ -280,29 +281,58 @@ useEffect(() => {
           ? readCassaCheckoutDraft(draftCtxRef.current)
           : null;
 
+      const appointmentSeeds = asRows.map((as: any) => {
+        const saved = toNum(as.price, 0);
+        const unitPrice = saved > 0 ? saved : 0;
+        const lineStaff =
+          toNum(as.staff_id, 0) > 0 ? Number(as.staff_id) : headerStaffId;
+        return {
+          service_id: Number(as.service_id),
+          name: String(as.service?.name ?? "Servizio"),
+          unitPrice,
+          listPrice: unitPrice,
+          staffId: lineStaff,
+          accentHex: agendaVisualFromServiceRow(as.service ?? {}).accent,
+        };
+      });
+
       if (draft) {
-        setItems(draft.items as CashItem[]);
+        const merged = mergeCassaDraftWithAppointmentServices({
+          draftItems: draft.items,
+          appointmentServices: appointmentSeeds,
+        });
+        setItems(merged.items as CashItem[]);
         setPaymentMethod(draft.paymentMethod);
         setGlobalDiscountEur(draft.globalDiscountEur);
         setGlobalDiscountPct(draft.globalDiscountPct);
-      } else if (asRows.length) {
+        if (merged.addedServiceNames.length) {
+          toast.message(
+            `Aggiunti da Agenda: ${merged.addedServiceNames.join(", ")}`,
+            {
+              description: "La bozza Cassa è stata aggiornata senza perdere le tue modifiche.",
+            },
+          );
+        }
+        if (merged.orphanDraftServiceNames.length) {
+          toast.message(
+            `In bozza restano servizi non più in Agenda: ${merged.orphanDraftServiceNames.join(", ")}`,
+            {
+              description: "Rimuovili dal carrello se non vanno più in vendita.",
+            },
+          );
+        }
+      } else if (appointmentSeeds.length) {
         setItems(
-          asRows.map((as: any) => {
-            const saved = toNum(as.price, 0);
-            const unitPrice = saved > 0 ? saved : 0;
-            const lineStaff =
-              toNum(as.staff_id, 0) > 0 ? Number(as.staff_id) : headerStaffId;
-            return {
-              kind: "service" as const,
-              id: Number(as.service_id),
-              name: String(as.service?.name ?? "Servizio"),
-              unitPrice,
-              listPrice: unitPrice,
-              qty: 1,
-              staffId: lineStaff,
-              accentHex: agendaVisualFromServiceRow(as.service ?? {}).accent,
-            };
-          }),
+          appointmentSeeds.map((seed) => ({
+            kind: "service" as const,
+            id: seed.service_id,
+            name: seed.name,
+            unitPrice: seed.unitPrice,
+            listPrice: seed.listPrice,
+            qty: 1,
+            staffId: seed.staffId,
+            ...(seed.accentHex ? { accentHex: seed.accentHex } : {}),
+          })),
         );
         setPaymentMethod("cash");
         setGlobalDiscountEur(0);

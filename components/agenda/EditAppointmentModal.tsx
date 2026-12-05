@@ -14,22 +14,40 @@ import {
 import { fetchStaffScheduleForSalon } from "@/lib/staffSchedule";
 import OperationalDayBanner from "@/components/agenda/OperationalDayBanner";
 import { useRouter } from "next/navigation";
-import { X, User, FlaskConical, Banknote, Trash2, Save } from "lucide-react";
+import {
+  X,
+  User,
+  FlaskConical,
+  Banknote,
+  Trash2,
+  Save,
+  Search,
+  Scissors,
+  Clock3,
+  Plus,
+  Check,
+  ChevronUp,
+  ChevronDown,
+} from "lucide-react";
 import { useActiveSalon } from "@/app/providers/ActiveSalonProvider";
 import { agendaGridDayStartLabel, generateHours, SLOT_MINUTES } from "./utils";
-import { resolveGridStartTime } from "@/lib/agenda/appointmentModalForm";
+import {
+  buildSequentialServiceTimeline,
+  filterServicesByQuery,
+  numOr,
+  resolveGridStartTime,
+  timelineEndTimeLabel,
+  toStrOrNull,
+  totalTimelineMinutes,
+} from "@/lib/agenda/appointmentModalForm";
 import { useModalFieldTouches } from "@/lib/agenda/appointmentModalSession";
 import {
-  clampDurationMinutes,
+  normalizeStaffId,
   parseLocal,
   snapToAgendaSlot,
   toNoZ,
 } from "@/lib/agenda/agendaContract";
 import type { AgendaAppointment, AgendaCustomer } from "@/lib/agenda/agendaContract";
-import {
-  collectChangedLineStaffPatches,
-  seedLineStaffDraft,
-} from "@/lib/agenda/editAppointmentLineStaff";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { toast } from "sonner";
 import { buildClienteSchedeTecnicheHref } from "@/lib/customers/clienteSchedaAppointmentContext";
@@ -40,6 +58,7 @@ import {
 } from "@/lib/agenda/appointmentLifecycle";
 import { agendaStatusMeta } from "@/lib/agenda/agendaStatusMeta";
 import CustomerSearchField from "@/components/customers/CustomerSearchField";
+import { fetchAgendaServices, type ServiceRow } from "@/lib/servicesCatalog";
 
 interface Props {
   isOpen: boolean;
@@ -85,10 +104,13 @@ export default function EditAppointmentModal({
   >(() => ({ salonDay: null, staffOverrides: new Map() }));
 
   const [customerId, setCustomerId] = useState<string>("");
-  /** Collaboratore per riga appointment_services (chiave = line id). */
-  const [lineStaffDraft, setLineStaffDraft] = useState<Record<string, string | null>>(
-    {},
-  );
+  const [services, setServices] = useState<ServiceRow[]>([]);
+  const [selectedServiceIds, setSelectedServiceIds] = useState<number[]>([]);
+  /** Collaboratore per servizio (chiave = service_id), come in creazione. */
+  const [serviceAssignments, setServiceAssignments] = useState<
+    Record<number, string | null>
+  >({});
+  const [qService, setQService] = useState("");
   const [notes, setNotes] = useState<string>("");
   /** Source of truth submit/UI per orario (non usare appointment.start_time dopo init). */
   const [selectedStartTime, setSelectedStartTime] = useState<string>("08:00");
@@ -102,6 +124,25 @@ export default function EditAppointmentModal({
   const [needsServerReload, setNeedsServerReload] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [lifecycleConfirm, setLifecycleConfirm] = useState<AgendaLifecycleTarget | null>(null);
+
+  function seedServicesFromAppointment(appt: AgendaAppointment) {
+    const lines = [...(appt.appointment_services ?? [])].sort((a, b) =>
+      String(a.start_time).localeCompare(String(b.start_time)),
+    );
+    const ids: number[] = [];
+    const assignments: Record<number, string | null> = {};
+    for (const l of lines) {
+      const sid = Number(l.service_id);
+      if (!Number.isFinite(sid) || sid <= 0) continue;
+      if (ids.includes(sid)) continue;
+      ids.push(sid);
+      const staff = normalizeStaffId(l.staff_id);
+      assignments[sid] = staff != null ? String(staff) : null;
+    }
+    setSelectedServiceIds(ids);
+    setServiceAssignments(assignments);
+    setQService("");
+  }
 
   // Stessi slot della griglia giorno (apertura salone → 20:30, step 15m)
   const hours = useMemo(
@@ -118,7 +159,7 @@ export default function EditAppointmentModal({
     setErr("");
     setSaving(false);
     setNeedsServerReload(false);
-    void loadStaffForSalon();
+    void loadCatalogAndStaff();
 
     if (!appointment) return;
     const apptId = appointment.id;
@@ -127,7 +168,7 @@ export default function EditAppointmentModal({
     seededAppointmentIdRef.current = apptId;
     resetTouches();
     setCustomerId(String(appointment.customer_id ?? ""));
-    setLineStaffDraft(seedLineStaffDraft(appointment.appointment_services ?? []));
+    seedServicesFromAppointment(appointment);
     setNotes(String(appointment.notes ?? ""));
     setSelectedStartTime(
       resolveGridStartTime(timeFromTsSafe(appointment.start_time), hours),
@@ -151,8 +192,9 @@ export default function EditAppointmentModal({
     [markCustomerTouched],
   );
 
-  async function loadStaffForSalon() {
+  async function loadCatalogAndStaff() {
     if (!activeSalonId) {
+      setServices([]);
       setStaffAll([]);
       setStaffScheduleMap(new Map());
       setOperationalSnapshot({ salonDay: null, staffOverrides: new Map() });
@@ -161,58 +203,82 @@ export default function EditAppointmentModal({
 
     try {
       const salonId = Number(activeSalonId);
-      const [rows, scheduleMap, opSnap] = await Promise.all([
+      const [svcRows, rows, scheduleMap, opSnap] = await Promise.all([
+        fetchAgendaServices(supabase, salonId),
         fetchActiveStaffForSalon(supabase, salonId, "id, name"),
         fetchStaffScheduleForSalon(supabase, salonId),
         fetchOperationalCalendarSnapshot(supabase, salonId, selectedDay),
       ]);
+      setServices(svcRows ?? []);
       setStaffAll((rows as EditStaffRow[]) ?? []);
       setStaffScheduleMap(scheduleMap);
       setOperationalSnapshot(opSnap);
     } catch (error) {
       console.error(error);
+      setServices([]);
       setStaffAll([]);
       setStaffScheduleMap(new Map());
       setOperationalSnapshot({ salonDay: null, staffOverrides: new Map() });
     }
   }
 
-  const lineStaffIncludeIds = useMemo(() => {
-    const ids: Array<string | null> = [];
+  const servicesForUi = useMemo(() => {
+    const byId = new Map<number, ServiceRow>();
+    for (const s of services) byId.set(s.id, s);
     for (const l of appointment?.appointment_services ?? []) {
-      ids.push(l.staff_id != null ? String(l.staff_id) : null);
+      const sid = Number(l.service_id);
+      if (!Number.isFinite(sid) || sid <= 0 || byId.has(sid)) continue;
+      byId.set(sid, {
+        id: sid,
+        name: String(l.services?.name ?? "Servizio"),
+        color_code: String(l.services?.color_code ?? "#a8754f"),
+        duration: Number(l.duration_minutes ?? l.services?.duration ?? SLOT_MINUTES),
+        need_processing: l.need_processing,
+        vat_rate: 22,
+        category_id: null,
+        price: 0,
+      });
     }
-    for (const v of Object.values(lineStaffDraft)) {
-      ids.push(v);
+    return [...byId.values()].sort((a, b) =>
+      String(a.name).localeCompare(String(b.name), "it"),
+    );
+  }, [services, appointment?.appointment_services]);
+
+  const staffIncludeIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const l of appointment?.appointment_services ?? []) {
+      if (l.staff_id != null) ids.add(String(l.staff_id));
+    }
+    for (const v of Object.values(serviceAssignments)) {
+      if (v) ids.add(v);
     }
     return ids;
-  }, [appointment?.appointment_services, lineStaffDraft]);
+  }, [appointment?.appointment_services, serviceAssignments]);
 
   const staffForDay = useMemo(() => {
-    const filtered = filterStaffForOperationalAgendaModal(
+    return filterStaffForOperationalAgendaModal(
       staffAll,
       staffScheduleMap,
       selectedDay,
       operationalSnapshot,
-      lineStaffIncludeIds,
+      staffIncludeIds,
     );
-    return [{ id: null, name: "Non assegnato" }, ...filtered];
   }, [
     staffAll,
     staffScheduleMap,
     selectedDay,
     operationalSnapshot,
-    lineStaffIncludeIds,
+    staffIncludeIds,
   ]);
 
   const staffUnavailableWarning = useMemo(() => {
-    return hasAssignedStaffUnavailableWarning(lineStaffIncludeIds, operationalSnapshot);
-  }, [lineStaffIncludeIds, operationalSnapshot]);
+    return hasAssignedStaffUnavailableWarning(staffIncludeIds, operationalSnapshot);
+  }, [staffIncludeIds, operationalSnapshot]);
 
-  const linesStaffKey = useMemo(() => {
-    return (appointment?.appointment_services ?? [])
-      .map((l) => `${l.id}:${l.staff_id ?? "null"}`)
-      .sort()
+  const servicesServerKey = useMemo(() => {
+    return [...(appointment?.appointment_services ?? [])]
+      .sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)))
+      .map((l) => `${l.service_id}:${l.staff_id ?? "null"}:${l.duration_minutes}`)
       .join("|");
   }, [appointment?.appointment_services]);
 
@@ -222,7 +288,7 @@ export default function EditAppointmentModal({
     if (!appointment) return;
     resetTouches();
     setCustomerId(String(appointment.customer_id ?? ""));
-    setLineStaffDraft(seedLineStaffDraft(appointment.appointment_services ?? []));
+    seedServicesFromAppointment(appointment);
     setNotes(String(appointment.notes ?? ""));
     setSelectedStartTime(
       resolveGridStartTime(timeFromTsSafe(appointment.start_time), hours),
@@ -232,14 +298,80 @@ export default function EditAppointmentModal({
     pendingReloadFromKeyRef.current = null;
   }
 
-  // Dopo PATCH lines parziale: quando loadAppointments aggiorna le props, riallinea il draft.
+  // Dopo PATCH fallito: quando loadAppointments aggiorna le props, riallinea il draft.
   useEffect(() => {
     if (!isOpen || !needsServerReload || !appointment) return;
     if (pendingReloadFromKeyRef.current == null) return;
-    if (pendingReloadFromKeyRef.current === linesStaffKey) return;
+    if (pendingReloadFromKeyRef.current === servicesServerKey) return;
     applyServerFormSnapshot({ clearError: false });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- solo fingerprint staff server
-  }, [linesStaffKey, needsServerReload, isOpen, appointment?.id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- solo fingerprint servizi server
+  }, [servicesServerKey, needsServerReload, isOpen, appointment?.id]);
+
+  function defaultStaffForNewService(): string | null {
+    if (selectedServiceIds.length) {
+      const first = selectedServiceIds[0]!;
+      return serviceAssignments[first] ?? null;
+    }
+    const apptStaff = normalizeStaffId(appointment?.staff_id);
+    return apptStaff != null ? String(apptStaff) : null;
+  }
+
+  function toggleService(id: number) {
+    setSelectedServiceIds((prev) => {
+      if (prev.includes(id)) {
+        const copy = { ...serviceAssignments };
+        delete copy[id];
+        setServiceAssignments(copy);
+        return prev.filter((x) => x !== id);
+      }
+      setServiceAssignments((p) => ({
+        ...p,
+        [id]: defaultStaffForNewService(),
+      }));
+      return [...prev, id];
+    });
+  }
+
+  function moveService(id: number, dir: -1 | 1) {
+    setSelectedServiceIds((prev) => {
+      const idx = prev.indexOf(id);
+      if (idx < 0) return prev;
+      const next = idx + dir;
+      if (next < 0 || next >= prev.length) return prev;
+      const copy = [...prev];
+      const tmp = copy[idx]!;
+      copy[idx] = copy[next]!;
+      copy[next] = tmp;
+      return copy;
+    });
+  }
+
+  const serviceTimeline = useMemo(
+    () =>
+      buildSequentialServiceTimeline({
+        currentDate: selectedDay,
+        startTime: selectedStartTime,
+        serviceIds: selectedServiceIds,
+        services: servicesForUi,
+        slotMinutes: SLOT_MINUTES,
+      }),
+    [selectedServiceIds, servicesForUi, selectedDay, selectedStartTime],
+  );
+
+  const totalMinutes = useMemo(
+    () => totalTimelineMinutes(serviceTimeline),
+    [serviceTimeline],
+  );
+
+  const previewEndTime = useMemo(
+    () => timelineEndTimeLabel(selectedDay, selectedStartTime, totalMinutes),
+    [selectedDay, selectedStartTime, totalMinutes],
+  );
+
+  const filteredServicesForUi = useMemo(
+    () => filterServicesByQuery(servicesForUi, qService),
+    [qService, servicesForUi],
+  );
 
   async function updateAppointment() {
     if (!appointment?.id) return;
@@ -254,6 +386,9 @@ export default function EditAppointmentModal({
     const customer_id = customerId ? String(customerId) : null;
     if (!customer_id) return setErr("Seleziona un cliente valido.");
     if (!selectedStartTime) return setErr("Seleziona un orario.");
+    if (!selectedServiceIds.length) {
+      return setErr("Aggiungi almeno un servizio prima di salvare.");
+    }
 
     setSaving(true);
 
@@ -265,28 +400,24 @@ export default function EditAppointmentModal({
       const deltaMs = newStart.getTime() - oldStart.getTime();
       const timeChanged = deltaMs !== 0;
 
-      // Mai staff_id sull'appuntamento: aggiornerebbe tutte le righe e annullerebbe assegnazioni miste.
-      // Collaboratori per-riga + orario in un solo PATCH atomico (RPC).
-      const linePatches = collectChangedLineStaffPatches({
-        lines: (appointment.appointment_services ?? []).map((l) => ({
-          id: l.id,
-          staff_id: l.staff_id,
-          name: l.services?.name ?? "Servizio",
-        })),
-        draftByLineId: lineStaffDraft,
-      });
-
       const payload: Record<string, unknown> = {
         customer_id,
         notes: notes?.trim() || null,
+        services: selectedServiceIds.map((sid) => {
+          const s = servicesForUi.find((x) => x.id === sid);
+          if (!s) {
+            throw new Error(`Servizio non disponibile nel catalogo agenda (id ${sid}).`);
+          }
+          return {
+            service_id: sid,
+            staff_id: normalizeStaffId(serviceAssignments[sid]),
+            duration_minutes: Math.max(SLOT_MINUTES, Number(s.duration ?? SLOT_MINUTES)),
+            price: numOr(s.price, 0),
+            vat_rate: numOr(s.vat_rate, 22),
+          };
+        }),
       };
       if (timeChanged) payload.start_time = toNoZ(newStart);
-      if (linePatches.length) {
-        payload.service_line_staff = linePatches.map((p) => ({
-          line_id: p.lineId,
-          staff_id: p.staff_id,
-        }));
-      }
 
       const res = await fetch(`/api/agenda/appointments/${appointment.id}`, {
         method: "PATCH",
@@ -297,9 +428,10 @@ export default function EditAppointmentModal({
         error?: string;
         details?: string;
         warning?: string;
+        appointment_id?: number;
       };
       if (!res.ok) {
-        pendingReloadFromKeyRef.current = linesStaffKey;
+        pendingReloadFromKeyRef.current = servicesServerKey;
         setNeedsServerReload(true);
         throw new Error(json.error || json.details || "Errore salvataggio");
       }
@@ -470,18 +602,6 @@ export default function EditAppointmentModal({
   const formLocked = disablePortaInSalaAndCassa;
   const canOpenClienteSchede = Boolean(getClienteIdForSchedeLink());
 
-  const serviceLines = useMemo(() => {
-    return (appointment.appointment_services ?? []).map((l) => {
-      const color = String(l.services?.color_code ?? "#a8754f").trim() || "#a8754f";
-      return {
-        id: l.id,
-        name: l.services?.name ?? "Servizio",
-        duration: clampDurationMinutes(l.duration_minutes ?? l.services?.duration),
-        accent: color,
-      };
-    });
-  }, [appointment]);
-
   if (!isOpen) return null;
 
   return (
@@ -609,77 +729,188 @@ export default function EditAppointmentModal({
         <div className="px-3 py-2.5 space-y-2.5 overflow-y-auto custom-scrollbar flex-1 min-h-0">
           <OperationalDayBanner salonDay={operationalSnapshot.salonDay} />
 
-          {/* Servizi: nome/durata read-only; collaboratore editabile per riga */}
-          <div className="rounded-lg bg-black/25 border border-white/10 p-2 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <div className="text-[11px] font-medium text-white/45">
+          {/* Servizi: stesso selettore della creazione (add/remove/reorder + staff) */}
+          <div className="rounded-lg bg-black/25 border border-white/10 p-2 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-white/45">
+                <Scissors size={12} className="text-[#f3d8b6]/80" />
                 Servizi
               </div>
-              <div className="text-[10px] text-white/55 tabular-nums">
-                {serviceLines.length}
+              <div className="flex items-center gap-2 text-[10px] text-white/55 tabular-nums">
+                <span className="inline-flex items-center gap-1">
+                  <Clock3 size={11} className="text-[#f3d8b6]/80" />
+                  {totalMinutes}′
+                </span>
+                <span className="text-white/30">·</span>
+                <span>
+                  Fine {previewEndTime}
+                </span>
               </div>
             </div>
-            {serviceLines.length === 0 ? (
-              <div className="text-[11px] text-white/40 italic leading-snug">
-                Nessun servizio collegato.
-              </div>
-            ) : (
-              <div className="space-y-1.5 max-h-[14rem] overflow-y-auto custom-scrollbar pr-0.5">
-                {serviceLines.map((l) => {
-                  const lineKey = String(l.id);
-                  const draftStaff =
-                    Object.prototype.hasOwnProperty.call(lineStaffDraft, lineKey)
-                      ? lineStaffDraft[lineKey]
-                      : null;
-                  return (
+
+            <div className="relative">
+              <Search
+                className="absolute left-2 top-1/2 -translate-y-1/2 text-white/30"
+                size={13}
+              />
+              <input
+                value={qService}
+                onChange={(e) => setQService(e.target.value)}
+                disabled={saving || formLocked || needsServerReload}
+                placeholder="Cerca servizio…"
+                className="w-full rounded-lg bg-black/40 border border-white/10 pl-7 pr-2 py-1.5 text-[11px] text-white placeholder:text-white/35 outline-none focus:border-[#f3d8b6]/40 focus:ring-1 focus:ring-[#f3d8b6]/25 disabled:opacity-50"
+              />
+            </div>
+
+            {selectedServiceIds.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[9px] font-bold uppercase tracking-wider text-white/35">
+                  Selezionati · ordine timeline
+                </div>
+                <div className="space-y-1 max-h-[7.5rem] overflow-y-auto custom-scrollbar pr-0.5">
+                  {serviceTimeline.map((item, idx) => (
                     <div
-                      key={l.id}
-                      className="rounded-lg border border-white/[0.08] px-2 py-1.5 bg-black/30 space-y-1"
+                      key={`${item.id}-${idx}`}
+                      className="flex items-center gap-1 rounded-lg border border-white/10 bg-black/35 px-1.5 py-1"
                     >
-                      <div className="flex items-center gap-1.5">
-                        <div
-                          className="w-[3px] h-7 shrink-0 rounded-full"
-                          style={{ backgroundColor: l.accent }}
-                        />
-                        <div className="flex-1 min-w-0 flex items-center justify-between gap-1.5">
-                          <p className="text-xs font-semibold text-white/95 truncate">
-                            {l.name}
-                          </p>
-                          <span className="text-[10px] font-mono text-white/55 shrink-0">
-                            {l.duration}′
-                          </span>
-                        </div>
+                      <div className="flex flex-col shrink-0">
+                        <button
+                          type="button"
+                          disabled={
+                            saving || formLocked || needsServerReload || idx === 0
+                          }
+                          onClick={() => moveService(item.id, -1)}
+                          className="p-0.5 text-white/40 hover:text-[#f3d8b6] disabled:opacity-30"
+                          aria-label="Sposta su"
+                        >
+                          <ChevronUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            saving ||
+                            formLocked ||
+                            needsServerReload ||
+                            idx === serviceTimeline.length - 1
+                          }
+                          onClick={() => moveService(item.id, 1)}
+                          className="p-0.5 text-white/40 hover:text-[#f3d8b6] disabled:opacity-30"
+                          aria-label="Sposta giù"
+                        >
+                          <ChevronDown size={12} />
+                        </button>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-semibold text-white truncate">
+                          {item.name}
+                        </p>
+                        <p className="text-[9px] font-mono text-white/45">
+                          {item.startTime} · {item.duration}′
+                        </p>
                       </div>
                       <select
-                        className="w-full rounded-lg bg-black/40 border border-white/10 px-2 py-1.5 text-[11px] text-white outline-none focus:border-[#f3d8b6]/40 focus:ring-1 focus:ring-[#f3d8b6]/25"
- value={draftStaff ?? ""}
- disabled={saving || formLocked || needsServerReload}
- aria-label={`Collaboratore per ${l.name}`}
- onChange={(e) => {
- const v = e.target.value === "" ? null : e.target.value;
- setLineStaffDraft((prev) => ({ ...prev, [lineKey]: v }));
- }}
- >
- {staffForDay.map((s) => (
- <option key={String(s.id ?? "free")} value={s.id ?? ""}>
-                            {s.id == null
-                              ? s.name
-                              : staffSelectLabelForOperationalDate(
-                                  s.name,
-                                  s.id,
-                                  staffScheduleMap,
-                                  selectedDay,
-                                  operationalSnapshot,
-                                )}
-                          </option>
-                        ))}
+                        value={serviceAssignments[item.id] || ""}
+                        disabled={saving || formLocked || needsServerReload}
+                        aria-label={`Collaboratore per ${item.name}`}
+                        onChange={(e) =>
+                          setServiceAssignments((p) => ({
+                            ...p,
+                            [item.id]: toStrOrNull(e.target.value),
+                          }))
+                        }
+                        className="max-w-[7.5rem] rounded-md bg-black/40 border border-white/10 px-1 py-1 text-[10px] text-[#f3d8b6] outline-none focus:border-[#f3d8b6]/40 disabled:opacity-50"
+                      >
+                        <option value="">Auto</option>
+                        {staffForDay.map((st) =>
+                          st.id == null ? null : (
+                            <option key={st.id} value={st.id}>
+                              {staffSelectLabelForOperationalDate(
+                                st.name,
+                                st.id,
+                                staffScheduleMap,
+                                selectedDay,
+                                operationalSnapshot,
+                              )}
+                            </option>
+                          ),
+                        )}
                       </select>
+                      <button
+                        type="button"
+                        disabled={saving || formLocked || needsServerReload}
+                        onClick={() => toggleService(item.id)}
+                        className="shrink-0 rounded-md px-1.5 py-1 text-[10px] text-white/45 hover:text-red-300 disabled:opacity-50"
+                        aria-label={`Rimuovi ${item.name}`}
+                      >
+                        ×
+                      </button>
                     </div>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
             )}
-            {staffForDay.length <= 1 && (
+
+            {selectedServiceIds.length === 0 && (
+              <p className="text-[11px] text-amber-200/85 leading-snug">
+                Aggiungi almeno un servizio prima di salvare.
+              </p>
+            )}
+
+            <div className="grid gap-1 max-h-[9rem] overflow-y-auto custom-scrollbar pr-0.5">
+              {filteredServicesForUi.map((s) => {
+                const active = selectedServiceIds.includes(s.id);
+                const color =
+                  String(s.color_code ?? "#a8754f").trim() || "#a8754f";
+                return (
+                  <div
+                    key={s.id}
+                    className={`rounded-lg border px-2 py-1.5 flex items-center gap-2 transition-colors ${
+                      active
+                        ? "bg-scz-dark border-[#f3d8b6]/35"
+                        : "bg-black/30 border-white/10 hover:border-white/25"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={saving || formLocked || needsServerReload}
+                      onClick={() => toggleService(s.id)}
+                      className="flex items-center gap-2 flex-1 min-w-0 text-left disabled:opacity-50"
+                    >
+                      <div
+                        className="w-[3px] h-7 shrink-0 rounded-full"
+                        style={{ backgroundColor: color }}
+                      />
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-white truncate">
+                          {s.name}
+                        </p>
+                        <p className="text-[9px] text-white/45">{s.duration} min</p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving || formLocked || needsServerReload}
+                      onClick={() => toggleService(s.id)}
+                      className={`rounded-md border px-1.5 py-1 flex items-center justify-center disabled:opacity-50 ${
+                        active
+                          ? "bg-[#f3d8b6] border-[#f3d8b6] text-black"
+                          : "bg-black/40 border-white/15 text-white/65"
+                      }`}
+                      aria-label={active ? `Rimuovi ${s.name}` : `Aggiungi ${s.name}`}
+                    >
+                      {active ? <Check size={12} /> : <Plus size={12} />}
+                    </button>
+                  </div>
+                );
+              })}
+              {filteredServicesForUi.length === 0 && (
+                <div className="text-[10px] text-white/40 py-2 text-center border border-dashed border-white/15 rounded-lg">
+                  Nessun servizio trovato.
+                </div>
+              )}
+            </div>
+
+            {staffForDay.length === 0 && (
               <p className="text-[10px] text-amber-200/80">
                 Nessun collaboratore disponibile in questo giorno
               </p>

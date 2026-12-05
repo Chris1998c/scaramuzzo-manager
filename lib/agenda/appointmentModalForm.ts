@@ -57,6 +57,20 @@ export function totalTimelineMinutes(items: ServiceTimelineItem[]): number {
   return items.reduce((acc, s) => acc + s.duration, 0);
 }
 
+/** Fine prevista (HH:MM) da start + somma durate timeline. */
+export function timelineEndTimeLabel(
+  currentDate: string,
+  startTime: string,
+  totalMinutes: number,
+): string {
+  const start = String(startTime ?? "").trim();
+  if (!start || !Number.isFinite(totalMinutes) || totalMinutes <= 0) return "—";
+  const end = new Date(`${currentDate}T${start}:00`);
+  if (Number.isNaN(end.getTime())) return "—";
+  end.setMinutes(end.getMinutes() + totalMinutes);
+  return end.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 export function filterServicesByQuery<T extends { name?: string | null }>(
   services: T[],
   rawQuery: string,

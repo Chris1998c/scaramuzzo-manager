@@ -197,3 +197,80 @@ export function clearCassaCheckoutDraft(
     // ignore
   }
 }
+
+/** Seed riga servizio da appointment_services (id = catalog service_id). */
+export type CassaAppointmentServiceSeed = {
+  service_id: number;
+  name: string;
+  unitPrice: number;
+  listPrice: number;
+  staffId: number | null;
+  accentHex?: string;
+};
+
+/**
+ * Unisce bozza Cassa con i servizi attuali dell'appuntamento.
+ * - conserva edits reception (prezzo/staff/qty) e prodotti/sconti della bozza
+ * - aggiunge servizi Agenda assenti dalla bozza (es. Colore aggiunto in Agenda)
+ * - non elimina in silenzio servizi ancora in bozza ma tolti da Agenda (restano in coda)
+ */
+export function mergeCassaDraftWithAppointmentServices(args: {
+  draftItems: CassaDraftLine[];
+  appointmentServices: CassaAppointmentServiceSeed[];
+}): {
+  items: CassaDraftLine[];
+  addedServiceIds: number[];
+  addedServiceNames: string[];
+  orphanDraftServiceIds: number[];
+  orphanDraftServiceNames: string[];
+} {
+  const draftProducts = args.draftItems.filter((it) => it.kind === "product");
+  const draftServices = args.draftItems.filter((it) => it.kind === "service");
+
+  const queueByServiceId = new Map<number, CassaDraftLine[]>();
+  for (const line of draftServices) {
+    const q = queueByServiceId.get(line.id) ?? [];
+    q.push(line);
+    queueByServiceId.set(line.id, q);
+  }
+
+  const mergedServices: CassaDraftLine[] = [];
+  const addedServiceIds: number[] = [];
+  const addedServiceNames: string[] = [];
+
+  for (const seed of args.appointmentServices) {
+    const sid = Number(seed.service_id);
+    if (!isFiniteId(sid)) continue;
+    const q = queueByServiceId.get(sid) ?? [];
+    const fromDraft = q.shift();
+    if (fromDraft) {
+      mergedServices.push(fromDraft);
+      continue;
+    }
+    addedServiceIds.push(sid);
+    addedServiceNames.push(String(seed.name || "Servizio"));
+    mergedServices.push({
+      kind: "service",
+      id: sid,
+      name: String(seed.name || "Servizio"),
+      unitPrice: Math.max(0, Number(seed.unitPrice) || 0),
+      listPrice: Math.max(0, Number(seed.listPrice) || 0),
+      qty: 1,
+      staffId: seed.staffId,
+      ...(seed.accentHex ? { accentHex: seed.accentHex } : {}),
+    });
+  }
+
+  const orphanDraftServices: CassaDraftLine[] = [];
+  for (const q of queueByServiceId.values()) {
+    for (const left of q) orphanDraftServices.push(left);
+  }
+
+  return {
+    items: [...mergedServices, ...orphanDraftServices, ...draftProducts],
+    addedServiceIds,
+    addedServiceNames,
+    orphanDraftServiceIds: orphanDraftServices.map((s) => s.id),
+    orphanDraftServiceNames: orphanDraftServices.map((s) => s.name),
+  };
+}

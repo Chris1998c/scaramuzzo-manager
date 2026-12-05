@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { createServerSupabase } from "@/lib/supabaseServer";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { getUserAccess } from "@/lib/getUserAccess";
-import { assertStaffBelongsToSalon } from "@/lib/agenda/appointmentServerValidation";
+import {
+  assertStaffBelongsToSalon,
+  resolveAgendaServiceLines,
+} from "@/lib/agenda/appointmentServerValidation";
 import {
   assertStaffScheduledForStartTime,
   isoDateFromAgendaStartTime,
@@ -22,6 +25,8 @@ import {
   type AppointmentHeaderAtomicPatch,
   type AppointmentServiceLineAtomicPatch,
 } from "@/lib/agenda/patchAppointmentServiceLinesAtomic";
+import { replaceAppointmentServiceLinesAtomic } from "@/lib/agenda/replaceAppointmentServiceLinesAtomic";
+import { buildContiguousAgendaLines } from "@/lib/agenda/buildContiguousAgendaLines";
 import { shiftAppointmentLineStart } from "@/lib/agenda/shiftAppointmentLineStarts";
 import { fetchStaffScheduleForSalon } from "@/lib/staffSchedule";
 import {
@@ -46,6 +51,14 @@ type ServiceLineStaffPatch = {
   staff_id: number | null;
 };
 
+type ServiceReplaceInput = {
+  service_id: number;
+  staff_id?: number | null;
+  duration_minutes?: number;
+  price?: number;
+  vat_rate?: number;
+};
+
 type PatchBody = Partial<{
   customer_id: string | number | null;
   notes: string | null;
@@ -54,6 +67,8 @@ type PatchBody = Partial<{
   staff_id: number | null;
   /** Batch per-riga: applicato atomicamente con eventuale shift orario. */
   service_line_staff: ServiceLineStaffPatch[];
+  /** Sostituzione completa composizione servizi (stesso appointment_id). */
+  services: ServiceReplaceInput[];
 }>;
 
 function toInt(v: unknown): number | null {
@@ -168,13 +183,15 @@ export async function PATCH(
     }
     const hasPerLineStaff = perLineStaff.size > 0;
 
+    const hasServicesReplace = Array.isArray(body.services);
     const hasPatchPayload =
       body.customer_id !== undefined ||
       body.notes !== undefined ||
       hasStartInput ||
       hasEndInput ||
       hasStaffInput ||
-      hasPerLineStaff;
+      hasPerLineStaff ||
+      hasServicesReplace;
 
     if (hasPatchPayload) {
       const headerGuard = canModifyAppointmentHeader({
@@ -184,6 +201,213 @@ export async function PATCH(
       if (!headerGuard.allowed) {
         return NextResponse.json({ error: headerGuard.error }, { status: 409 });
       }
+    }
+
+    // --- Replace completo servizi (stesso appointment_id, rebuild contiguo) ---
+    if (hasServicesReplace) {
+      const services = body.services ?? [];
+      if (!services.length) {
+        return NextResponse.json(
+          { error: "Aggiungi almeno un servizio prima di salvare." },
+          { status: 400 },
+        );
+      }
+
+      const serviceIds = services
+        .map((s) => toInt(s.service_id))
+        .filter((id): id is number => !!id && id > 0);
+      if (serviceIds.length !== services.length) {
+        return NextResponse.json({ error: "service_id non valido" }, { status: 400 });
+      }
+
+      const { data: existingLines } = await supabaseAdmin
+        .from("appointment_services")
+        .select("id, service_id")
+        .eq("appointment_id", appointmentId)
+        .order("start_time", { ascending: true });
+      const allowExistingVisibility = new Set<number>();
+      /** Pool id riusabili per service_id (ordine start_time). */
+      const reusableIdsByService = new Map<number, number[]>();
+      for (const row of existingLines ?? []) {
+        const sid = toInt((row as { service_id?: unknown }).service_id);
+        const lid = toInt((row as { id?: unknown }).id);
+        if (sid && sid > 0) allowExistingVisibility.add(sid);
+        if (sid && sid > 0 && lid && lid > 0) {
+          const pool = reusableIdsByService.get(sid) ?? [];
+          pool.push(lid);
+          reusableIdsByService.set(sid, pool);
+        }
+      }
+
+      const resolvedServices = await resolveAgendaServiceLines(
+        supabaseAdmin,
+        salonId,
+        serviceIds,
+        { allowWithoutAgendaVisibilityIds: allowExistingVisibility },
+      );
+      if (!resolvedServices.ok) {
+        return NextResponse.json(
+          { error: resolvedServices.error },
+          { status: resolvedServices.status },
+        );
+      }
+
+      const normalizedLines: Array<{
+        service_id: number;
+        staff_id: number | null;
+        duration_minutes: number;
+        duration_active: number;
+        duration_processing: number;
+        need_processing: boolean;
+        price: number;
+        vat_rate: number;
+      }> = [];
+
+      for (const s of services) {
+        const serviceId = toInt(s.service_id)!;
+        const resolved = resolvedServices.data.get(serviceId);
+        if (!resolved) {
+          return NextResponse.json(
+            { error: `Servizio non valido (id ${serviceId}).` },
+            { status: 400 },
+          );
+        }
+        const staffId = normalizeStaffId(s.staff_id);
+        const staffGate = await assertStaffBelongsToSalon(supabaseAdmin, staffId, salonId);
+        if (!staffGate.ok) {
+          return NextResponse.json({ error: staffGate.error }, { status: staffGate.status });
+        }
+        normalizedLines.push({
+          service_id: serviceId,
+          staff_id: staffId,
+          duration_minutes: resolved.duration_minutes,
+          duration_active: resolved.duration_active,
+          duration_processing: resolved.duration_processing,
+          need_processing: resolved.need_processing,
+          price: resolved.price,
+          vat_rate: resolved.vat_rate,
+        });
+      }
+
+      const snappedStart = toNoZ(newStart);
+      const timedLines = buildContiguousAgendaLines(snappedStart, normalizedLines);
+
+      try {
+        assertBatchInternalStaffSlotsFree(
+          timedLines.map((line) => ({
+            staffId: line.staff_id,
+            startTime: line.start_time,
+            durationMinutes: line.duration_minutes,
+            duration_active: line.duration_active,
+            duration_processing: line.duration_processing,
+            need_processing: line.need_processing,
+          })),
+        );
+      } catch (e) {
+        if (isStaffSlotConflictOrDbError(e)) {
+          return NextResponse.json({ error: STAFF_SLOT_CONFLICT_MESSAGE }, { status: 409 });
+        }
+        throw e;
+      }
+
+      const scheduleMap = await fetchStaffScheduleForSalon(supabaseAdmin, salonId);
+      const opIsoDate = isoDateFromAgendaStartTime(snappedStart);
+      const staffIdsForOp = [
+        ...new Set(
+          timedLines.map((l) => l.staff_id).filter((id): id is number => id != null),
+        ),
+      ];
+      const operationalSnapshot =
+        opIsoDate != null
+          ? await fetchOperationalCalendarSnapshot(
+              supabaseAdmin,
+              salonId,
+              opIsoDate,
+              staffIdsForOp,
+            )
+          : undefined;
+
+      for (const line of timedLines) {
+        if (line.staff_id == null) continue;
+        await assertStaffScheduledForStartTime({
+          supabase: supabaseAdmin,
+          salonId,
+          staffId: line.staff_id,
+          startTime: line.start_time,
+          durationMinutes: line.duration_minutes,
+          scheduleMap,
+          operationalSnapshot,
+          operationalIsoDate: opIsoDate ?? undefined,
+        });
+        if (
+          !staffSlotWarning &&
+          (await findStaffSlotOverlap({
+            supabase: supabaseAdmin,
+            salonId,
+            staffId: line.staff_id,
+            startTime: line.start_time,
+            endTime: line.end_time,
+            durationMinutes: line.duration_minutes,
+            duration_active: line.duration_active,
+            duration_processing: line.duration_processing,
+            need_processing: line.need_processing,
+            excludeAppointmentId: appointmentId,
+          }))
+        ) {
+          staffSlotWarning = STAFF_SLOT_CONFLICT_MESSAGE;
+        }
+      }
+
+      const headerComputed = computeHeaderFromLines(
+        timedLines.map((l, i) => ({
+          id: i + 1,
+          start_time: l.start_time,
+          duration_minutes: l.duration_minutes,
+          staff_id: l.staff_id,
+        })),
+      );
+      const header: AppointmentHeaderAtomicPatch = {
+        start_time: headerComputed.start_time,
+        end_time: headerComputed.end_time,
+        staff_id: headerComputed.staff_id,
+        staff_id_set: true,
+      };
+      if (metaPatch.customer_id !== undefined) {
+        header.customer_id = String(metaPatch.customer_id);
+      }
+      if (metaPatch.notes !== undefined) {
+        header.notes = metaPatch.notes as string | null;
+      }
+
+      const replaced = await replaceAppointmentServiceLinesAtomic(supabaseAdmin, {
+        appointmentId,
+        lines: timedLines.map((l) => {
+          const pool = reusableIdsByService.get(l.service_id) ?? [];
+          const reusedId = pool.shift() ?? null;
+          return {
+            id: reusedId,
+            service_id: l.service_id,
+            staff_id: l.staff_id,
+            start_time: l.start_time,
+            duration_minutes: l.duration_minutes,
+            duration_active: l.duration_active,
+            duration_processing: l.duration_processing,
+            need_processing: l.need_processing,
+            price: l.price,
+            vat_rate: l.vat_rate,
+          };
+        }),
+        header,
+      });
+      if (!replaced.ok) {
+        return NextResponse.json({ error: replaced.error.message }, { status: 500 });
+      }
+
+      return NextResponse.json({
+        ok: true,
+        appointment_id: appointmentId,
+        ...(staffSlotWarning ? { warning: staffSlotWarning } : {}),
+      });
     }
 
     const { data: lineRows, error: linesErr } = await supabaseAdmin
