@@ -23,7 +23,7 @@ function roleIdToName(roleId: number | null | undefined): RoleName {
   }
 }
 
-type UserAccess = {
+export type UserAccess = {
   role: RoleName;
   allowedSalonIds: number[];
   allowedSalons: { id: number; name: string }[];

@@ -560,6 +560,13 @@ export async function POST(req: Request) {
         (existingJob as { id?: unknown } | null)?.id,
       );
 
+      // Chiudi bozza cloud anche su replay (impedisce PUT tardivi dopo vendita).
+      await supabaseAdmin
+        .from("cassa_checkout_drafts")
+        .delete()
+        .eq("salon_id", salonId)
+        .eq("appointment_id", appointmentId);
+
       return NextResponse.json({
         success: true,
         ok: true,
@@ -978,6 +985,14 @@ export async function POST(req: Request) {
         { error: "RPC non ha restituito sale_id" },
         { status: 500 }
       );
+    }
+
+    if (appointmentId != null && appointmentId > 0) {
+      await supabaseAdmin
+        .from("cassa_checkout_drafts")
+        .delete()
+        .eq("salon_id", salonId)
+        .eq("appointment_id", appointmentId);
     }
 
     return NextResponse.json({

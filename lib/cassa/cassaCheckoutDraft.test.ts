@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   cassaCheckoutDraftKey,
   clearCassaCheckoutDraft,
+  findLocalCassaCheckoutDraftForAppointment,
   mergeCassaDraftWithAppointmentServices,
+  normalizeCassaDraftCloudPayload,
   parseCassaCheckoutDraft,
   readCassaCheckoutDraft,
   writeCassaCheckoutDraft,
@@ -173,6 +175,64 @@ describe("cassaCheckoutDraft", () => {
       unitPrice: 55,
     });
     expect(merged.items[2]).toMatchObject({ kind: "product", id: 7 });
+  });
+
+  it("normalizza payload cloud e recupera bozza locale per salone+appuntamento", () => {
+    const storage = memoryStorage() as Storage & {
+      key: (i: number) => string | null;
+      length: number;
+    };
+    const keys: string[] = [];
+    const origSet = storage.setItem.bind(storage);
+    storage.setItem = (k: string, v: string) => {
+      if (!keys.includes(k)) keys.push(k);
+      origSet(k, v);
+    };
+    Object.defineProperty(storage, "length", {
+      get: () => keys.length,
+    });
+    storage.key = (i: number) => keys[i] ?? null;
+
+    writeCassaCheckoutDraft(
+      {
+        userId: "other-user",
+        salonId: 1,
+        appointmentId: 99,
+        items: [
+          {
+            kind: "product",
+            id: 7,
+            name: "Shampoo",
+            unitPrice: 12,
+            listPrice: 15,
+            qty: 1,
+            staffId: null,
+          },
+        ],
+        paymentMethod: "card",
+        globalDiscountEur: 2,
+        globalDiscountPct: null,
+      },
+      storage,
+    );
+    const found = findLocalCassaCheckoutDraftForAppointment(
+      1,
+      99,
+      "user-a",
+      storage,
+    );
+    expect(found?.items[0]?.id).toBe(7);
+    expect(found?.paymentMethod).toBe("card");
+
+    const cloud = normalizeCassaDraftCloudPayload({
+      v: 1,
+      items: found?.items,
+      paymentMethod: "cash",
+      globalDiscountEur: 1,
+      globalDiscountPct: 5,
+    });
+    expect(cloud?.globalDiscountPct).toBe(5);
+    expect(cloud?.items).toHaveLength(1);
   });
 
   it("merge: servizio rimosso da Agenda resta orfano fuori dal totale", () => {
