@@ -254,6 +254,8 @@ function AgendaGridInner({ currentDate, highlightAppointmentId, onHighlightHandl
  weekDays,
  loadAppointments,
  loadOperationalCalendar,
+ patchAppointmentLineLocal,
+ reloadAppointmentById,
  } = useAgendaData({
  supabase,
  activeSalonId,
@@ -311,6 +313,29 @@ function AgendaGridInner({ currentDate, highlightAppointmentId, onHighlightHandl
  if (activeSalonId == null) return;
  void loadAppointments(activeSalonId, { silent: true });
  }, [activeSalonId, loadAppointments]);
+
+ const handleLineLocalPatch = useCallback(
+ (args: {
+ appointmentId: number;
+ lineId: number;
+ patch: {
+ start_time?: string;
+ staff_id?: number | null;
+ duration_minutes?: number;
+ };
+ }) => {
+ patchAppointmentLineLocal(args.appointmentId, args.lineId, args.patch);
+ },
+ [patchAppointmentLineLocal],
+ );
+
+ const reconcileEditedAppointment = useCallback(() => {
+ if (editingAppointment?.id == null) {
+ refreshAppointmentsSilent();
+ return;
+ }
+ void reloadAppointmentById(Number(editingAppointment.id));
+ }, [editingAppointment?.id, reloadAppointmentById, refreshAppointmentsSilent]);
 
  const openEditAppointment = useCallback((app: AgendaAppointment) => {
  setEditingAppointment(app);
@@ -1006,6 +1031,7 @@ function AgendaGridInner({ currentDate, highlightAppointmentId, onHighlightHandl
                                 hours={hours}
                                 onClick={() => openEditAppointment(app)}
                                 onUpdated={refreshAppointmentsSilent}
+                                onLineLocalPatch={handleLineLocalPatch}
                                 enableHorizontal={true}
                                 colWidth={columnWidth}
                                 columnIndex={colIdx}
@@ -1089,6 +1115,7 @@ function AgendaGridInner({ currentDate, highlightAppointmentId, onHighlightHandl
                                 hours={hours}
                                 onClick={() => openEditAppointment(app)}
                                 onUpdated={refreshAppointmentsSilent}
+                                onLineLocalPatch={handleLineLocalPatch}
                                 enableHorizontal={false}
                                 colWidth={colWidth}
                                 columnIndex={colIdx}
@@ -1142,7 +1169,7 @@ function AgendaGridInner({ currentDate, highlightAppointmentId, onHighlightHandl
           appointment={editingAppointment}
           selectedDay={String(editingAppointment.start_time).slice(0, 10)}
           close={() => setEditingAppointment(null)}
-          onUpdated={() => loadAppointments(activeSalonId, { silent: true })}
+          onUpdated={reconcileEditedAppointment}
         />
       )}
 
