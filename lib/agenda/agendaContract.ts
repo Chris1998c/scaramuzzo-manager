@@ -531,7 +531,7 @@ export async function commitLinePatch(
     lineId: number | string;
     patch: LinePatch;
   }
-): Promise<{ ok: true } | { ok: false; error: Error }> {
+): Promise<{ ok: true; warning?: string } | { ok: false; error: Error }> {
   const idNum = Number(args.lineId);
   if (
     args.lineId === "" ||
@@ -564,7 +564,11 @@ export async function commitLinePatch(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(clean),
   });
-  const json = (await res.json().catch(() => ({}))) as { error?: string; details?: string };
+  const json = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    details?: string;
+    warning?: string;
+  };
   if (!res.ok) {
     return {
       ok: false,
@@ -573,5 +577,7 @@ export async function commitLinePatch(
       ),
     };
   }
-  return { ok: true };
+  const warning =
+    typeof json.warning === "string" && json.warning.trim() ? json.warning.trim() : undefined;
+  return warning ? { ok: true, warning } : { ok: true };
 }

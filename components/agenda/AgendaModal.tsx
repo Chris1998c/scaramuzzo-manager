@@ -14,6 +14,7 @@ import {
 import { fetchStaffScheduleForSalon } from "@/lib/staffSchedule";
 import OperationalDayBanner from "@/components/agenda/OperationalDayBanner";
 import { motion } from "framer-motion";
+import { toast } from "sonner";
 import { useActiveSalon } from "@/app/providers/ActiveSalonProvider";
 import {
   normalizeStaffId,
@@ -314,9 +315,16 @@ useEffect(() => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const json = (await res.json().catch(() => ({}))) as { error?: string; details?: string };
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        details?: string;
+        warning?: string;
+      };
       if (!res.ok) {
         throw new Error(json.error || json.details || "Errore durante la creazione appuntamento.");
+      }
+      if (typeof json.warning === "string" && json.warning.trim()) {
+        toast.warning(json.warning.trim());
       }
 
       onCreated?.();

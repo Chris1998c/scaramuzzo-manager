@@ -21,11 +21,11 @@ import {
 import { fetchOperationalCalendarSnapshot } from "@/lib/salonOperationalCalendar";
 import {
   assertBatchInternalStaffSlotsFree,
-  assertStaffSlotFree,
-  isStaffSlotConflictFromDbError,
+  findStaffSlotOverlap,
   isStaffSlotConflictOrDbError,
   STAFF_SLOT_CONFLICT_MESSAGE,
 } from "@/lib/agenda/assertStaffSlotFree";
+import { agendaInsertAppointmentService } from "@/lib/agenda/agendaAppointmentServiceWrite";
 import { buildContiguousAgendaLines } from "@/lib/agenda/buildContiguousAgendaLines";
 import { fetchStaffScheduleForSalon } from "@/lib/staffSchedule";
 
@@ -202,6 +202,7 @@ export async function POST(req: Request) {
       throw e;
     }
 
+    let staffSlotWarning: string | undefined;
     for (const line of timedLines) {
       if (line.staff_id != null) {
         await assertStaffScheduledForStartTime({
@@ -214,17 +215,22 @@ export async function POST(req: Request) {
           operationalSnapshot,
           operationalIsoDate: opIsoDate ?? undefined,
         });
-        await assertStaffSlotFree({
-          supabase: supabaseAdmin,
-          salonId,
-          staffId: line.staff_id,
-          startTime: line.start_time,
-          endTime: line.end_time,
-          durationMinutes: line.duration_minutes,
-          duration_active: line.duration_active,
-          duration_processing: line.duration_processing,
-          need_processing: line.need_processing,
-        });
+        if (
+          !staffSlotWarning &&
+          (await findStaffSlotOverlap({
+            supabase: supabaseAdmin,
+            salonId,
+            staffId: line.staff_id,
+            startTime: line.start_time,
+            endTime: line.end_time,
+            durationMinutes: line.duration_minutes,
+            duration_active: line.duration_active,
+            duration_processing: line.duration_processing,
+            need_processing: line.need_processing,
+          }))
+        ) {
+          staffSlotWarning = STAFF_SLOT_CONFLICT_MESSAGE;
+        }
       }
     }
 
@@ -263,20 +269,20 @@ export async function POST(req: Request) {
         vat_rate: line.vat_rate,
       };
 
-      const { error: lineErr } = await supabaseAdmin.from("appointment_services").insert(row);
-      if (lineErr) {
-        if (isStaffSlotConflictFromDbError(lineErr)) {
-          return NextResponse.json({ error: STAFF_SLOT_CONFLICT_MESSAGE }, { status: 409 });
-        }
-        throw new Error(lineErr.message);
-      }
+      const inserted = await agendaInsertAppointmentService(supabaseAdmin, row);
+      if (!inserted.ok) throw inserted.error;
     }
 
     const synced = await syncAppointmentHeaderFromDb(supabaseAdmin, appointmentId);
     if (!synced.ok) throw synced.error;
 
-    return NextResponse.json({ ok: true, appointment_id: appointmentId });
+    return NextResponse.json({
+      ok: true,
+      appointment_id: appointmentId,
+      ...(staffSlotWarning ? { warning: staffSlotWarning } : {}),
+    });
   } catch (e) {
+    // Batch interno (stesso payload) e orario staff restano 409; overlap cross-appuntamento è warning.
     if (isStaffScheduleConflictError(e) || isStaffSlotConflictOrDbError(e)) {
       return NextResponse.json(
         {

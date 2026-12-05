@@ -11,9 +11,8 @@ import {
 import { fetchOperationalCalendarSnapshot } from "@/lib/salonOperationalCalendar";
 import {
   assertBatchInternalStaffSlotsFree,
-  assertStaffSlotFree,
   computeLineEndTime,
-  isStaffSlotConflictFromDbError,
+  findStaffSlotOverlap,
   isStaffSlotConflictOrDbError,
   STAFF_SLOT_CONFLICT_MESSAGE,
 } from "@/lib/agenda/assertStaffSlotFree";
@@ -123,6 +122,7 @@ export async function PATCH(
     }
 
     const body = (await req.json().catch(() => ({}))) as PatchBody;
+    let staffSlotWarning: string | undefined;
     const metaPatch: Record<string, unknown> = {};
     if (body.customer_id !== undefined) {
       if (body.customer_id === null || String(body.customer_id).trim() === "") {
@@ -337,19 +337,24 @@ export async function PATCH(
         });
 
         const lineEnd = computeLineEndTime(l.start_time, l.duration_minutes);
-        await assertStaffSlotFree({
-          supabase: supabaseAdmin,
-          salonId,
-          staffId: l.staff_id,
-          startTime: l.start_time,
-          endTime: lineEnd,
-          durationMinutes: l.duration_minutes,
-          duration_active: l.duration_active,
-          duration_processing: l.duration_processing,
-          need_processing: l.need_processing,
-          excludeAppointmentId: appointmentId,
-          excludeLineId: l.id,
-        });
+        if (
+          !staffSlotWarning &&
+          (await findStaffSlotOverlap({
+            supabase: supabaseAdmin,
+            salonId,
+            staffId: l.staff_id,
+            startTime: l.start_time,
+            endTime: lineEnd,
+            durationMinutes: l.duration_minutes,
+            duration_active: l.duration_active,
+            duration_processing: l.duration_processing,
+            need_processing: l.need_processing,
+            excludeAppointmentId: appointmentId,
+            excludeLineId: l.id,
+          }))
+        ) {
+          staffSlotWarning = STAFF_SLOT_CONFLICT_MESSAGE;
+        }
       }
     }
 
@@ -388,14 +393,18 @@ export async function PATCH(
       });
 
       const lineEnd = computeLineEndTime(headerStart, durationMinutes);
-      await assertStaffSlotFree({
-        supabase: supabaseAdmin,
-        salonId,
-        staffId: staffNorm,
-        startTime: headerStart,
-        endTime: lineEnd,
-        excludeAppointmentId: appointmentId,
-      });
+      if (
+        await findStaffSlotOverlap({
+          supabase: supabaseAdmin,
+          salonId,
+          staffId: staffNorm,
+          startTime: headerStart,
+          endTime: lineEnd,
+          excludeAppointmentId: appointmentId,
+        })
+      ) {
+        staffSlotWarning = STAFF_SLOT_CONFLICT_MESSAGE;
+      }
     }
 
     if (lineRows?.length) {
@@ -434,12 +443,12 @@ export async function PATCH(
           header,
         });
         if (!written.ok) {
-          if (isStaffSlotConflictFromDbError(written.error)) {
-            return NextResponse.json({ error: STAFF_SLOT_CONFLICT_MESSAGE }, { status: 409 });
-          }
           return NextResponse.json({ error: written.error.message }, { status: 500 });
         }
-        return NextResponse.json({ ok: true });
+        return NextResponse.json({
+          ok: true,
+          ...(staffSlotWarning ? { warning: staffSlotWarning } : {}),
+        });
       }
 
       // Solo meta (customer/notes), senza cambio orario/staff righe: update header semplice.
@@ -453,7 +462,10 @@ export async function PATCH(
 
       const synced = await syncAppointmentHeaderFromDb(supabaseAdmin, appointmentId);
       if (!synced.ok) return NextResponse.json({ error: synced.error.message }, { status: 500 });
-      return NextResponse.json({ ok: true });
+      return NextResponse.json({
+        ok: true,
+        ...(staffSlotWarning ? { warning: staffSlotWarning } : {}),
+      });
     }
 
     if (Object.keys(metaPatch).length) {
@@ -486,7 +498,10 @@ export async function PATCH(
       if (hErr) return NextResponse.json({ error: hErr.message }, { status: 500 });
     }
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({
+      ok: true,
+      ...(staffSlotWarning ? { warning: staffSlotWarning } : {}),
+    });
   } catch (e) {
     if (isStaffScheduleConflictError(e) || isStaffSlotConflictOrDbError(e)) {
       return NextResponse.json(

@@ -293,11 +293,18 @@ export default function EditAppointmentModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const json = (await res.json().catch(() => ({}))) as { error?: string; details?: string };
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        details?: string;
+        warning?: string;
+      };
       if (!res.ok) {
         pendingReloadFromKeyRef.current = linesStaffKey;
         setNeedsServerReload(true);
         throw new Error(json.error || json.details || "Errore salvataggio");
+      }
+      if (typeof json.warning === "string" && json.warning.trim()) {
+        toast.warning(json.warning.trim());
       }
 
       onUpdated?.();

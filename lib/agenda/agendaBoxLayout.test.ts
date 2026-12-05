@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AgendaAppointment } from "@/lib/agenda/agendaContract";
 import { getAgendaDisplayServiceLines } from "@/lib/agenda/agendaGridDisplay";
 import {
+  agendaLaneBoxGeometry,
   computeAgendaBoxHeightPx,
   computeAgendaBoxLayout,
   computeAgendaBoxTopPx,
@@ -176,5 +177,23 @@ describe("resolveAgendaLineVisualSegments", () => {
         heightFraction: 1,
       },
     ]);
+  });
+});
+
+describe("agendaLaneBoxGeometry", () => {
+  it("3 corsie restano affiancate senza overflow nella colonna", () => {
+    const colW = 180;
+    const boxes = [0, 1, 2].map((laneIndex) =>
+      agendaLaneBoxGeometry({ columnWidth: colW, laneIndex, laneCount: 3 }),
+    );
+    expect(boxes.every((b) => b.width >= 12)).toBe(true);
+    expect(boxes[0]!.left).toBeLessThan(boxes[1]!.left);
+    expect(boxes[1]!.left).toBeLessThan(boxes[2]!.left);
+    for (const b of boxes) {
+      expect(b.left + b.width).toBeLessThanOrEqual(colW - 6 + 0.01);
+    }
+    // Nessuna corsia si sovrappone orizzontalmente
+    expect(boxes[0]!.left + boxes[0]!.width).toBeLessThanOrEqual(boxes[1]!.left + 0.01);
+    expect(boxes[1]!.left + boxes[1]!.width).toBeLessThanOrEqual(boxes[2]!.left + 0.01);
   });
 });

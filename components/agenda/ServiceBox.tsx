@@ -16,6 +16,7 @@ import {
 } from "@/lib/agenda/appointmentLifecycle";
 import { agendaStatusMeta } from "@/lib/agenda/agendaStatusMeta";
 import {
+  agendaLaneBoxGeometry,
   agendaMinutesFromStartTime,
   computeAgendaBoxLayout,
   resolveAgendaLineVisualSegments,
@@ -220,15 +221,11 @@ function ServiceBox({
     return sy - latest;
   });
 
-  const laneC = Math.max(1, Number(laneCount) || 1);
-  const laneI = clamp(Number(laneIndex) || 0, 0, laneC - 1);
-  const PAD_L = 6;
-  const PAD_R = 6;
-  const GAP = laneC > 1 ? 6 : 0;
-  const usableW = Math.max(60, w - PAD_L - PAD_R);
-  const laneW = usableW / laneC;
-  const boxLeft = PAD_L + laneI * laneW + (GAP ? GAP / 2 : 0);
-  const boxWidth = Math.max(56, laneW - (GAP ? GAP : 0));
+  const { left: boxLeft, width: boxWidth } = agendaLaneBoxGeometry({
+    columnWidth: w,
+    laneIndex: Number(laneIndex) || 0,
+    laneCount: Number(laneCount) || 1,
+  });
 
   const customerName =
     `${appointment.customers.first_name} ${appointment.customers.last_name}`.trim() || "Cliente";
@@ -347,6 +344,7 @@ function ServiceBox({
         toast.error(res.error.message);
         return;
       }
+      if (res.warning) toast.warning(res.warning);
       onUpdated?.();
     },
     [supabase, appointment.id, line.id, lineDurationMinutes, onUpdated, isReadOnlyCard]
@@ -417,6 +415,7 @@ function ServiceBox({
       return;
     }
 
+    if (res.warning) toast.warning(res.warning);
     x.set(0);
     y.set(0);
     onUpdated?.();

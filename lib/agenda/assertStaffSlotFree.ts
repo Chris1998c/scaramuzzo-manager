@@ -200,11 +200,11 @@ function proposedBusySegments(input: AssertStaffSlotFreeInput): AgendaAbsoluteMs
 }
 
 /**
- * Verifica su DB che lo staff non abbia segmenti busy sovrapposti nello stesso salone.
+ * True se lo staff ha già segmenti busy sovrapposti nello stesso salone.
  * Righe senza snapshot → full duration_minutes; con posa valida → buco libero.
- * @throws Error con STAFF_SLOT_CONFLICT_MESSAGE se c'è overlap
+ * @throws Error su intervallo/query invalidi (non sul solo overlap)
  */
-export async function assertStaffSlotFree(input: AssertStaffSlotFreeInput): Promise<void> {
+export async function findStaffSlotOverlap(input: AssertStaffSlotFreeInput): Promise<boolean> {
   const {
     supabase,
     salonId,
@@ -283,7 +283,20 @@ export async function assertStaffSlotFree(input: AssertStaffSlotFreeInput): Prom
     });
 
     if (absoluteIntervalsOverlapAny(proposedBusy, existingBusy)) {
-      throw new Error(STAFF_SLOT_CONFLICT_MESSAGE);
+      return true;
     }
+  }
+
+  return false;
+}
+
+/**
+ * Verifica su DB che lo staff non abbia segmenti busy sovrapposti nello stesso salone.
+ * Usato dall'App Clienti (hard block). Agenda manuale: usare findStaffSlotOverlap + warning.
+ * @throws Error con STAFF_SLOT_CONFLICT_MESSAGE se c'è overlap
+ */
+export async function assertStaffSlotFree(input: AssertStaffSlotFreeInput): Promise<void> {
+  if (await findStaffSlotOverlap(input)) {
+    throw new Error(STAFF_SLOT_CONFLICT_MESSAGE);
   }
 }

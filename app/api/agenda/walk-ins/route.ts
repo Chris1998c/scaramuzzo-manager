@@ -14,11 +14,11 @@ import {
 import { fetchOperationalCalendarSnapshot } from "@/lib/salonOperationalCalendar";
 import {
   assertBatchInternalStaffSlotsFree,
-  assertStaffSlotFree,
-  isStaffSlotConflictFromDbError,
+  findStaffSlotOverlap,
   isStaffSlotConflictOrDbError,
   STAFF_SLOT_CONFLICT_MESSAGE,
 } from "@/lib/agenda/assertStaffSlotFree";
+import { agendaInsertAppointmentService } from "@/lib/agenda/agendaAppointmentServiceWrite";
 import { buildContiguousAgendaLines } from "@/lib/agenda/buildContiguousAgendaLines";
 import { fetchStaffScheduleForSalon } from "@/lib/staffSchedule";
 import {
@@ -173,6 +173,7 @@ export async function POST(req: Request) {
       throw e;
     }
 
+    let staffSlotWarning: string | undefined;
     for (const line of timedLines) {
       await assertStaffScheduledForStartTime({
         supabase: supabaseAdmin,
@@ -184,17 +185,22 @@ export async function POST(req: Request) {
         operationalSnapshot,
         operationalIsoDate: opIsoDate ?? undefined,
       });
-      await assertStaffSlotFree({
-        supabase: supabaseAdmin,
-        salonId,
-        staffId,
-        startTime: line.start_time,
-        endTime: line.end_time,
-        durationMinutes: line.duration_minutes,
-        duration_active: line.duration_active,
-        duration_processing: line.duration_processing,
-        need_processing: line.need_processing,
-      });
+      if (
+        !staffSlotWarning &&
+        (await findStaffSlotOverlap({
+          supabase: supabaseAdmin,
+          salonId,
+          staffId,
+          startTime: line.start_time,
+          endTime: line.end_time,
+          durationMinutes: line.duration_minutes,
+          duration_active: line.duration_active,
+          duration_processing: line.duration_processing,
+          need_processing: line.need_processing,
+        }))
+      ) {
+        staffSlotWarning = STAFF_SLOT_CONFLICT_MESSAGE;
+      }
     }
 
     const { data: appData, error: appErr } = await supabaseAdmin
@@ -236,19 +242,18 @@ export async function POST(req: Request) {
         vat_rate: line.vat_rate,
       };
 
-      const { error: lineErr } = await supabaseAdmin.from("appointment_services").insert(lineRow);
-      if (lineErr) {
-        if (isStaffSlotConflictFromDbError(lineErr)) {
-          return NextResponse.json({ error: STAFF_SLOT_CONFLICT_MESSAGE }, { status: 409 });
-        }
-        throw new Error(lineErr.message);
-      }
+      const inserted = await agendaInsertAppointmentService(supabaseAdmin, lineRow);
+      if (!inserted.ok) throw inserted.error;
     }
 
     const synced = await syncAppointmentHeaderFromDb(supabaseAdmin, appointmentId);
     if (!synced.ok) throw synced.error;
 
-    return NextResponse.json({ ok: true, appointment_id: appointmentId });
+    return NextResponse.json({
+      ok: true,
+      appointment_id: appointmentId,
+      ...(staffSlotWarning ? { warning: staffSlotWarning } : {}),
+    });
   } catch (e) {
     if (isStaffScheduleConflictError(e) || isStaffSlotConflictOrDbError(e)) {
       return NextResponse.json(

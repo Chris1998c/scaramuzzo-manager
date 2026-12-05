@@ -14,6 +14,31 @@ export function agendaMinutesFromStartTime(ts: string): number {
 }
 
 /**
+ * Corsie affiancate nella colonna staff: overlap 2+ riduce la larghezza
+ * per entrare nella colonna (niente floor 56px che sovrappone le corsie).
+ */
+export function agendaLaneBoxGeometry(args: {
+  columnWidth: number;
+  laneIndex: number;
+  laneCount: number;
+}): { left: number; width: number } {
+  const laneC = Math.max(1, Math.floor(Number(args.laneCount) || 1));
+  const laneI = Math.max(0, Math.min(Math.floor(Number(args.laneIndex) || 0), laneC - 1));
+  const colW = Math.max(1, Number(args.columnWidth) || 1);
+  const PAD_L = 6;
+  const PAD_R = 6;
+  const GAP = laneC > 1 ? Math.max(2, Math.min(6, Math.floor(8 / laneC))) : 0;
+  const usableW = Math.max(0, colW - PAD_L - PAD_R);
+  const laneW = usableW / laneC;
+  const left = PAD_L + laneI * laneW + (GAP ? GAP / 2 : 0);
+  const rawWidth = laneW - GAP;
+  const minW = laneC === 1 ? Math.min(56, usableW || 56) : 12;
+  const width = Math.max(minW, rawWidth);
+  const maxRight = colW - PAD_R;
+  return { left, width: Math.max(minW, Math.min(width, maxRight - left)) };
+}
+
+/**
  * Durata visiva del box: solo la riga corrente (non somma i servizi fratelli).
  * `appointment` resta in firma per i chiamanti esistenti; non altera la durata.
  */

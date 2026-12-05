@@ -273,9 +273,16 @@ async function main() {
     method: "POST",
     body: JSON.stringify({ ...createBody, notes: `${PREFIX}dup` }),
   });
-  const dupErr = String(createDup.json.error ?? "");
-  if (createDup.status === 409 && dupErr.includes("Collaboratore già impegnato")) {
-    log("4.overlap.create", "PASS", dupErr, 409);
+  const dupWarning = String(createDup.json.warning ?? "");
+  const dupId = Number(createDup.json.appointment_id);
+  if (
+    createDup.status >= 200 &&
+    createDup.status < 300 &&
+    dupId > 0 &&
+    dupWarning.includes("Collaboratore già impegnato")
+  ) {
+    log("4.overlap.create", "PASS", `warning + appointment_id=${dupId}`, createDup.status);
+    artifacts.dup_id = dupId;
   } else {
     log("4.overlap.create", "FAIL", `${createDup.status} ${JSON.stringify(createDup.json)}`, createDup.status);
   }
@@ -305,11 +312,15 @@ async function main() {
     method: "PATCH",
     body: JSON.stringify({ start_time: slotOccupied }),
   });
-  const conflictErr = String(moveConflict.json.error ?? "");
-  if (moveConflict.status === 409 && conflictErr.includes("Collaboratore già impegnato")) {
-    log("5.drag.conflict", "PASS", conflictErr, 409);
+  const conflictWarning = String(moveConflict.json.warning ?? "");
+  if (
+    moveConflict.status >= 200 &&
+    moveConflict.status < 300 &&
+    conflictWarning.includes("Collaboratore già impegnato")
+  ) {
+    log("5.drag.overlap", "PASS", conflictWarning, moveConflict.status);
   } else {
-    log("5.drag.conflict", "FAIL", `${moveConflict.status} ${JSON.stringify(moveConflict.json)}`, moveConflict.status);
+    log("5.drag.overlap", "FAIL", `${moveConflict.status} ${JSON.stringify(moveConflict.json)}`, moveConflict.status);
   }
 
   await cleanupSmokeAppointments(admin);

@@ -18,12 +18,12 @@ import {
 } from "@/lib/agenda/assertStaffSchedule";
 import { fetchOperationalCalendarSnapshot } from "@/lib/salonOperationalCalendar";
 import {
-  assertStaffSlotFree,
   computeLineEndTime,
-  isStaffSlotConflictFromDbError,
+  findStaffSlotOverlap,
   isStaffSlotConflictOrDbError,
   STAFF_SLOT_CONFLICT_MESSAGE,
 } from "@/lib/agenda/assertStaffSlotFree";
+import { agendaUpdateAppointmentService } from "@/lib/agenda/agendaAppointmentServiceWrite";
 import { canModifyAppointmentAgendaLine } from "@/lib/agenda/appointmentLifecycle";
 import { fetchStaffScheduleForSalon } from "@/lib/staffSchedule";
 
@@ -143,6 +143,7 @@ export async function PATCH(
         ? (clean.staff_id as number | null)
         : normalizeStaffId((lineRow as { staff_id?: unknown }).staff_id);
 
+    let staffSlotWarning: string | undefined;
     if (mergedStaff != null && mergedStart && Number.isFinite(mergedDuration) && mergedDuration > 0) {
       const scheduleMap = await fetchStaffScheduleForSalon(supabaseAdmin, salonId);
       const opIsoDate = isoDateFromAgendaStartTime(mergedStart);
@@ -163,41 +164,43 @@ export async function PATCH(
         operationalIsoDate: opIsoDate ?? undefined,
       });
       const lineEnd = computeLineEndTime(mergedStart, mergedDuration);
-      await assertStaffSlotFree({
-        supabase: supabaseAdmin,
-        salonId,
-        staffId: mergedStaff,
-        startTime: mergedStart,
-        endTime: lineEnd,
-        durationMinutes: mergedDuration,
-        duration_active: (lineRow as { duration_active?: unknown }).duration_active as
-          | number
-          | null
-          | undefined,
-        duration_processing: (lineRow as { duration_processing?: unknown })
-          .duration_processing as number | null | undefined,
-        need_processing: (lineRow as { need_processing?: unknown }).need_processing as
-          | boolean
-          | null
-          | undefined,
-        excludeAppointmentId: appointmentId,
-        excludeLineId: lineId,
-      });
+      if (
+        await findStaffSlotOverlap({
+          supabase: supabaseAdmin,
+          salonId,
+          staffId: mergedStaff,
+          startTime: mergedStart,
+          endTime: lineEnd,
+          durationMinutes: mergedDuration,
+          duration_active: (lineRow as { duration_active?: unknown }).duration_active as
+            | number
+            | null
+            | undefined,
+          duration_processing: (lineRow as { duration_processing?: unknown })
+            .duration_processing as number | null | undefined,
+          need_processing: (lineRow as { need_processing?: unknown }).need_processing as
+            | boolean
+            | null
+            | undefined,
+          excludeAppointmentId: appointmentId,
+          excludeLineId: lineId,
+        })
+      ) {
+        staffSlotWarning = STAFF_SLOT_CONFLICT_MESSAGE;
+      }
     }
 
-    const { data: updatedRows, error: updErr } = await supabaseAdmin
-      .from("appointment_services")
-      .update(clean)
-      .eq("id", lineId)
-      .select("id");
-    if (updErr) {
-      if (isStaffSlotConflictFromDbError(updErr)) {
-        return NextResponse.json({ error: STAFF_SLOT_CONFLICT_MESSAGE }, { status: 409 });
-      }
-      return NextResponse.json({ error: updErr.message }, { status: 500 });
-    }
-    if (!updatedRows?.length) {
-      return NextResponse.json({ error: "Update non applicato" }, { status: 404 });
+    const updated = await agendaUpdateAppointmentService(supabaseAdmin, lineId, {
+      ...(clean.start_time !== undefined ? { start_time: String(clean.start_time) } : {}),
+      ...(clean.duration_minutes !== undefined
+        ? { duration_minutes: Number(clean.duration_minutes) }
+        : {}),
+      ...(clean.staff_id !== undefined
+        ? { staff_id: clean.staff_id as number | null }
+        : {}),
+    });
+    if (!updated.ok) {
+      return NextResponse.json({ error: updated.error.message }, { status: 500 });
     }
 
     const synced = await syncAppointmentHeaderFromDb(supabaseAdmin, appointmentId);
@@ -205,7 +208,10 @@ export async function PATCH(
       return NextResponse.json({ error: synced.error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({
+      ok: true,
+      ...(staffSlotWarning ? { warning: staffSlotWarning } : {}),
+    });
   } catch (e) {
     if (isStaffScheduleConflictError(e) || isStaffSlotConflictOrDbError(e)) {
       return NextResponse.json(

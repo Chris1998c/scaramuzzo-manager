@@ -86,6 +86,17 @@ describe("agendaIntervalsOverlap", () => {
 });
 
 describe("buildAgendaLanes", () => {
+  it("tre display lines stesso staff sovrapposte → laneCount 3, laneIndex distinti", () => {
+    const a = singleServiceApp(301, "2026-05-29T10:00:00", 60);
+    const b = singleServiceApp(302, "2026-05-29T10:15:00", 60);
+    const c = singleServiceApp(303, "2026-05-29T10:30:00", 60);
+    const laid = buildAgendaLanes([pair(a), pair(b), pair(c)], SLOT_PX);
+    expect(laid).toHaveLength(3);
+    expect(laid.every((x) => x.laneCount === 3)).toBe(true);
+    const indices = new Set(laid.map((x) => x.laneIndex));
+    expect(indices.size).toBe(3);
+  });
+
   it("due display lines stesso staff sovrapposte → laneCount 2, laneIndex diversi", () => {
     const appA = multiServiceApp(129, "2026-05-29T15:15:00", [
       { start_time: "2026-05-29 15:15:00", duration_minutes: 35 },
