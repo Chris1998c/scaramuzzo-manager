@@ -276,6 +276,15 @@ export async function POST(req: Request) {
     const synced = await syncAppointmentHeaderFromDb(supabaseAdmin, appointmentId);
     if (!synced.ok) throw synced.error;
 
+    const { scheduleLateAppointmentWhatsAppReminder } = await import(
+      "@/lib/whatsapp/enqueueAppointmentWhatsAppReminder"
+    );
+    scheduleLateAppointmentWhatsAppReminder(supabaseAdmin, {
+      appointmentId,
+      startTime: snappedStart,
+      status: "scheduled",
+    });
+
     return NextResponse.json({
       ok: true,
       appointment_id: appointmentId,
