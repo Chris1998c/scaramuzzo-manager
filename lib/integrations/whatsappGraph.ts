@@ -259,6 +259,34 @@ export async function sendWhatsAppTemplateMessage(
   params: SendWhatsAppTemplateParams,
   logContext = "template",
 ): Promise<SendWhatsAppTemplateResult> {
+  if (process.env.WHATSAPP_GRAPH_MOCK === "1") {
+    const providerMessageId = `mock-wamid-${params.toDigits.slice(-4)}-${Date.now()}`;
+    const countFile = process.env.WHATSAPP_GRAPH_MOCK_COUNT_FILE?.trim();
+    if (countFile) {
+      try {
+        // Contatore collaudo race (stesso processo / file condiviso).
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const fs = require("node:fs") as typeof import("node:fs");
+        let n = 0;
+        try {
+          n = Number(fs.readFileSync(countFile, "utf8")) || 0;
+        } catch {
+          n = 0;
+        }
+        fs.writeFileSync(countFile, String(n + 1));
+      } catch {
+        /* ignore */
+      }
+    }
+    logWhatsAppGraphSuccess(logContext, {
+      httpStatus: 200,
+      toDigits: params.toDigits,
+      templateName: params.templateName,
+      providerMessageId,
+    });
+    return { ok: true, providerMessageId };
+  }
+
   const body = {
     messaging_product: "whatsapp",
     recipient_type: "individual",

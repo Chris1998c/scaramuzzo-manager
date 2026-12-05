@@ -250,12 +250,23 @@ export async function createCustomerAppBooking(
       .eq("id", appointmentId)
       .maybeSingle();
 
+    const startForReminder = String(headerRow?.start_time ?? snappedStart);
+    const statusForReminder = String(headerRow?.status ?? "scheduled");
+    const { scheduleLateAppointmentWhatsAppReminder } = await import(
+      "@/lib/whatsapp/enqueueAppointmentWhatsAppReminder"
+    );
+    scheduleLateAppointmentWhatsAppReminder(admin, {
+      appointmentId,
+      startTime: startForReminder,
+      status: statusForReminder,
+    });
+
     return {
       id: appointmentId,
       salon_id: salonId,
-      start_time: String(headerRow?.start_time ?? snappedStart),
+      start_time: startForReminder,
       end_time: String(headerRow?.end_time ?? headerEndTime),
-      status: String(headerRow?.status ?? "scheduled"),
+      status: statusForReminder,
       source: "customer_app",
       notes: headerRow?.notes != null ? String(headerRow.notes) : notes,
       services: serviceDtos,
