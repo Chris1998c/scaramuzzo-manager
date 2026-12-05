@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabaseClient";
 import { useActiveSalon } from "@/app/providers/ActiveSalonProvider";
 import { toast } from "sonner";
 import WalkInModal from "@/components/in-sala/WalkInModal";
+import TodaySalesPanel from "@/components/in-sala/TodaySalesPanel";
 import { useVisibilityPolling } from "@/lib/useVisibilityPolling";
 import { LogOut } from "lucide-react";
 import { ConfirmActionDialog } from "@/components/ui/ConfirmActionDialog";
@@ -68,6 +69,7 @@ export default function InSalaPage() {
   const [closeCashValue, setCloseCashValue] = useState<number>(0);
   const [closeCashNotes, setCloseCashNotes] = useState<string>("");
   const [walkInOpen, setWalkInOpen] = useState(false);
+  const [todaySalesOpen, setTodaySalesOpen] = useState(false);
   const [removingId, setRemovingId] = useState<number | null>(null);
   const [togliDaSalaTargetId, setTogliDaSalaTargetId] = useState<number | null>(null);
 
@@ -456,6 +458,18 @@ export default function InSalaPage() {
             >
               Report oggi
             </button>
+            <button
+              type="button"
+              onClick={() => setTodaySalesOpen((v) => !v)}
+              className={`h-9 px-3 rounded-lg border text-sm hover:bg-white/[0.06] disabled:opacity-50 ${
+                todaySalesOpen
+                  ? "border-[#c9b299]/40 text-[#f3d8b6] bg-white/[0.04]"
+                  : "border-white/10 text-white/75"
+              }`}
+              disabled={cashLoading || !activeSalonId}
+            >
+              Lista
+            </button>
             {!isCassaOpen ? (
               <button
                 type="button"
@@ -477,6 +491,12 @@ export default function InSalaPage() {
             )}
           </div>
         </div>
+
+        <TodaySalesPanel
+          open={todaySalesOpen}
+          salonId={activeSalonId}
+          onClose={() => setTodaySalesOpen(false)}
+        />
 
         {isCassaOpen && cash?.totals ? (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1 border-t border-white/[0.06]">
