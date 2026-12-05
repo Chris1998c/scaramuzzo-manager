@@ -31,6 +31,10 @@ import {
   normalizeStaffId,
 } from "@/lib/agenda/agendaContract";
 import type { AgendaAppointment } from "@/lib/agenda/agendaContract";
+import {
+  createAppointmentLineMutator,
+  type LineMutatePatch,
+} from "@/lib/agenda/appointmentLineSaveQueue";
 import { buildClienteSchedeTecnicheHref } from "@/lib/customers/clienteSchedaAppointmentContext";
 
 /** Altezza minima card: ~1.35 slot o 56px — leggibilità senza blocchi enormi. */
@@ -63,12 +67,25 @@ function clamp(n: number, min: number, max: number) {
   return Math.max(min, Math.min(max, n));
 }
 
+type LineLocalPatchFn = (args: {
+  appointmentId: number;
+  lineId: number;
+  patch: {
+    start_time?: string;
+    staff_id?: number | null;
+    duration_minutes?: number;
+  };
+}) => void;
+
 interface Props {
   appointment: AgendaAppointment;
   line: AgendaServiceLine;
   hours: string[];
   onClick?: () => void;
+  /** Reload/reconcile (lifecycle, porta in sala). Non usare per drag riuscito. */
   onUpdated?: () => void;
+  /** Patch ottimistico della sola riga (drag/resize). */
+  onLineLocalPatch?: LineLocalPatchFn;
   enableHorizontal?: boolean;
   colWidth: number;
   columnIndex: number;
@@ -123,6 +140,7 @@ function ServiceBox({
   hours,
   onClick,
   onUpdated,
+  onLineLocalPatch,
   enableHorizontal = false,
   colWidth,
   columnIndex,
@@ -144,6 +162,18 @@ function ServiceBox({
   const lastDragColRef = useRef<number | null>(null);
   const lastDragSlotRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
+  const onLineLocalPatchRef = useRef(onLineLocalPatch);
+  onLineLocalPatchRef.current = onLineLocalPatch;
+  const mutatorRef = useRef<ReturnType<typeof createAppointmentLineMutator> | null>(null);
+  /** Base per il prossimo drag/resize anche prima del re-render React. */
+  const visualLineRef = useRef({
+    start_time: line.start_time,
+    staff_id: line.staff_id ?? null,
+    duration_minutes: Math.max(
+      SLOT_MINUTES,
+      Number(line.duration_minutes ?? line.services?.duration ?? SLOT_MINUTES),
+    ),
+  });
 
   const [checkingIn, setCheckingIn] = useState(false);
   const [openActions, setOpenActions] = useState(false);
@@ -160,6 +190,60 @@ function ServiceBox({
     x.set(0);
     y.set(0);
   }, [line.id, line.start_time, line.duration_minutes, line.staff_id, x, y]);
+
+  useEffect(() => {
+    const appointmentId = Number(appointment.id);
+    const lineId = Number(line.id);
+    const initialDuration = Math.max(
+      SLOT_MINUTES,
+      Number(line.duration_minutes ?? line.services?.duration ?? SLOT_MINUTES),
+    );
+    visualLineRef.current = {
+      start_time: line.start_time,
+      staff_id: line.staff_id ?? null,
+      duration_minutes: initialDuration,
+    };
+    const mutator = createAppointmentLineMutator({
+      appointmentId,
+      applyLocal: (patch: LineMutatePatch) => {
+        const cur = visualLineRef.current;
+        visualLineRef.current = {
+          start_time: patch.start_time ?? cur.start_time,
+          staff_id: patch.staff_id !== undefined ? patch.staff_id : cur.staff_id,
+          duration_minutes:
+            patch.duration_minutes !== undefined
+              ? patch.duration_minutes
+              : cur.duration_minutes,
+        };
+        onLineLocalPatchRef.current?.({
+          appointmentId,
+          lineId,
+          patch,
+        });
+      },
+      commit: async (patch) =>
+        commitLinePatch(supabase, {
+          appointmentId,
+          lineId,
+          patch,
+        }),
+      onError: (message) => toast.error(message),
+      onWarning: (message) => toast.warning(message),
+    });
+    mutator.setServerSnapshot({
+      start_time: line.start_time,
+      staff_id: line.staff_id ?? null,
+      duration_minutes: initialDuration,
+    });
+    mutatorRef.current = mutator;
+    const unsub = mutator.subscribeSyncing(setSaving);
+    return () => {
+      unsub();
+      if (mutatorRef.current === mutator) mutatorRef.current = null;
+    };
+    // Snapshot iniziale / identità riga: sync da props sotto se non syncing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- ricrea solo su cambio riga/appuntamento
+  }, [appointment.id, line.id, supabase]);
 
   const { topPx: topBase, heightPx: height, durationMin } = computeAgendaBoxLayout({
     line,
@@ -273,6 +357,21 @@ function ServiceBox({
 
   const lineDurationMinutes = useMemo(() => durationMin, [durationMin]);
 
+  useEffect(() => {
+    const mutator = mutatorRef.current;
+    if (!mutator || mutator.isSyncing()) return;
+    visualLineRef.current = {
+      start_time: line.start_time,
+      staff_id: line.staff_id ?? null,
+      duration_minutes: lineDurationMinutes,
+    };
+    mutator.setServerSnapshot({
+      start_time: line.start_time,
+      staff_id: line.staff_id ?? null,
+      duration_minutes: lineDurationMinutes,
+    });
+  }, [line.start_time, line.staff_id, lineDurationMinutes]);
+
   async function applyLifecycleStatus(target: AgendaLifecycleTarget) {
     if (!appointment?.id) return;
     const gate = canSetAppointmentLifecycleStatus({
@@ -331,27 +430,18 @@ function ServiceBox({
   const resizeServiceBySlots = useCallback(
     async (slotsChanged: number) => {
       if (isReadOnlyCard) return;
-      const newDurationMinutes = lineDurationMinutes + slotsChanged * SLOT_MINUTES;
+      const baseDuration = visualLineRef.current.duration_minutes;
+      const newDurationMinutes = baseDuration + slotsChanged * SLOT_MINUTES;
       if (newDurationMinutes < SLOT_MINUTES) return;
-      setSaving(true);
-      const res = await commitLinePatch(supabase, {
-        appointmentId: appointment.id,
-        lineId: line.id,
-        patch: { duration_minutes: newDurationMinutes },
-      });
-      setSaving(false);
-      if (!res.ok) {
-        toast.error(res.error.message);
-        return;
-      }
-      if (res.warning) toast.warning(res.warning);
-      onUpdated?.();
+      const mutator = mutatorRef.current;
+      if (!mutator) return;
+      await mutator.mutate({ duration_minutes: newDurationMinutes });
     },
-    [supabase, appointment.id, line.id, lineDurationMinutes, onUpdated, isReadOnlyCard]
+    [isReadOnlyCard],
   );
 
   function currentColIndex(): number {
-    const current = toIdStr(columnStaffId ?? line.staff_id);
+    const current = toIdStr(visualLineRef.current.staff_id ?? columnStaffId ?? line.staff_id);
     const idx = staffOrder.findIndex((s) => toIdStr(s) === current);
     return idx >= 0 ? idx : columnIndex;
   }
@@ -384,14 +474,14 @@ function ServiceBox({
       patch.staff_id = staffIdByVisualIndex(to);
     }
     if (needTimeMove) {
-      const s0 = parseLocal(line.start_time);
+      const s0 = parseLocal(visualLineRef.current.start_time);
       const deltaMin = slotDelta * SLOT_MINUTES;
       patch.start_time = toNoZ(snapToAgendaSlot(new Date(s0.getTime() + deltaMin * 60_000)));
     }
     if (process.env.NODE_ENV !== "production") {
       console.log("[agenda drag end]", {
         lineId: line.id,
-        oldStart: line.start_time,
+        oldStart: visualLineRef.current.start_time,
         offsetY,
         slotPx,
         slotDelta,
@@ -400,25 +490,11 @@ function ServiceBox({
       });
     }
 
-    setSaving(true);
-    const res = await commitLinePatch(supabase, {
-      appointmentId: appointment.id,
-      lineId: line.id,
-      patch,
-    });
-    setSaving(false);
-
-    if (!res.ok) {
-      x.set(0);
-      y.set(0);
-      toast.error(res.error.message);
-      return;
-    }
-
-    if (res.warning) toast.warning(res.warning);
     x.set(0);
     y.set(0);
-    onUpdated?.();
+    const mutator = mutatorRef.current;
+    if (!mutator) return;
+    await mutator.mutate(patch);
   }, [
     enableHorizontal,
     staffOrder,
@@ -429,36 +505,33 @@ function ServiceBox({
     line.start_time,
     line.id,
     line.staff_id,
-    appointment.id,
-    supabase,
-    onUpdated,
     x,
     y,
     isReadOnlyCard,
   ]);
 
-  const canDrag = !isReadOnlyCard && !saving;
-  const canResize = !isReadOnlyCard && !saving;
+  // Durante PATCH in volo il box resta trascinabile: seq token ignora risposte stale.
+  const canDrag = !isReadOnlyCard && !resizing;
+  const canResize = !isReadOnlyCard && !dragging;
 
   return (
     <motion.div
       className={[
         "absolute rounded-xl select-none",
         isReadOnlyCard ? "touch-auto" : "touch-none",
-        saving
-          ? "pointer-events-none opacity-60 cursor-wait"
-          : isReadOnlyCard
-            ? "cursor-default"
-            : dragging
-              ? "cursor-grabbing"
-              : "cursor-grab",
+        isReadOnlyCard
+          ? "cursor-default"
+          : dragging
+            ? "cursor-grabbing"
+            : "cursor-grab",
+        saving ? "opacity-90" : "",
       ].join(" ")}
       style={{
         top: topBase,
         height,
         left: boxLeft,
         width: boxWidth,
-        zIndex: saving ? 20 : stackZ,
+        zIndex: dragging || saving ? 20 : stackZ,
         x,
         y,
       }}

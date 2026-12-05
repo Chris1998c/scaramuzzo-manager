@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchActiveStaffForSalon } from "@/lib/staffForSalon";
 import {
@@ -18,6 +18,12 @@ import {
   normalizeAgendaRows,
   type AgendaAppointment,
 } from "@/lib/agenda/agendaContract";
+import {
+  applyAppointmentLineLocalPatch,
+  removeAppointmentLocal,
+  upsertAppointmentLocal,
+  type AppointmentLineLocalPatch,
+} from "@/lib/agenda/patchAgendaAppointmentsLocal";
 import {
   clampRangeStartToBaseline,
   fetchOperationalBaselineTs,
@@ -59,6 +65,8 @@ export function useAgendaData({
   const [opStaffOverridesByDate, setOpStaffOverridesByDate] = useState<
     Map<string, Map<string, StaffDateOverride>>
   >(() => new Map());
+  /** Invalida load in-flight dopo patch ottimistici / reconcile puntuali. */
+  const appointmentsLoadGenRef = useRef(0);
 
   const weekDays = useMemo(
     () => generateWeekDaysFromDate(currentDate),
@@ -84,6 +92,7 @@ export function useAgendaData({
       if (!currentDate) return;
       const silent = options?.silent === true;
       if (!silent) setLoading(true);
+      const loadGen = ++appointmentsLoadGenRef.current;
 
       let startRange: string;
       let endRange: string;
@@ -97,8 +106,16 @@ export function useAgendaData({
       }
 
       const baselineTs = await fetchOperationalBaselineTs(supabase);
+      if (loadGen !== appointmentsLoadGenRef.current) {
+        if (!silent) setLoading(false);
+        return;
+      }
       const effectiveStart = clampRangeStartToBaseline(startRange, baselineTs);
       if (effectiveStart > endRange) {
+        if (loadGen !== appointmentsLoadGenRef.current) {
+          if (!silent) setLoading(false);
+          return;
+        }
         setAppointments([]);
         if (!silent) setLoading(false);
         return;
@@ -116,6 +133,11 @@ export function useAgendaData({
           ascending: true,
         });
 
+      if (loadGen !== appointmentsLoadGenRef.current) {
+        if (!silent) setLoading(false);
+        return;
+      }
+
       if (error) {
         console.error("Errore appuntamenti:", error.message || error.code || error);
         setAppointments([]);
@@ -129,6 +151,55 @@ export function useAgendaData({
     },
     [currentDate, view, supabase, weekDays],
   );
+
+  const patchAppointmentLineLocal = useCallback(
+    (appointmentId: number, lineId: number, patch: AppointmentLineLocalPatch) => {
+      appointmentsLoadGenRef.current += 1;
+      setAppointments((prev) =>
+        applyAppointmentLineLocalPatch(prev, appointmentId, lineId, patch),
+      );
+    },
+    [],
+  );
+
+  const reloadAppointmentById = useCallback(
+    async (appointmentId: number) => {
+      if (!Number.isFinite(appointmentId) || appointmentId <= 0) return;
+      const loadGen = ++appointmentsLoadGenRef.current;
+      const { data: raw, error } = await supabase
+        .from("appointments")
+        .select(AGENDA_LIST_SELECT)
+        .eq("id", appointmentId)
+        .maybeSingle();
+      if (loadGen !== appointmentsLoadGenRef.current) return;
+      if (error) {
+        console.warn("[agenda] reload appointment:", error.message);
+        return;
+      }
+      if (!raw) {
+        setAppointments((prev) => removeAppointmentLocal(prev, appointmentId));
+        return;
+      }
+      const [normalized] = normalizeAgendaRows([raw as unknown as Record<string, unknown>]);
+      if (!normalized) return;
+      const day = String(normalized.start_time).slice(0, 10);
+      const inView =
+        view === "day"
+          ? day === currentDate
+          : weekDays.some((d) => d.date === day);
+      if (!inView) {
+        setAppointments((prev) => removeAppointmentLocal(prev, appointmentId));
+        return;
+      }
+      setAppointments((prev) => upsertAppointmentLocal(prev, normalized));
+    },
+    [supabase, view, currentDate, weekDays],
+  );
+
+  const removeAppointmentByIdLocal = useCallback((appointmentId: number) => {
+    appointmentsLoadGenRef.current += 1;
+    setAppointments((prev) => removeAppointmentLocal(prev, appointmentId));
+  }, []);
 
   const loadOperationalCalendar = useCallback(async () => {
     if (activeSalonId == null || !currentDate) {
@@ -199,5 +270,8 @@ export function useAgendaData({
     loadStaff,
     loadAppointments,
     loadOperationalCalendar,
+    patchAppointmentLineLocal,
+    reloadAppointmentById,
+    removeAppointmentByIdLocal,
   };
 }
