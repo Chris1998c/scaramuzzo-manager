@@ -175,7 +175,7 @@ describe("cassaCheckoutDraft", () => {
     expect(merged.items[2]).toMatchObject({ kind: "product", id: 7 });
   });
 
-  it("merge: non elimina in silenzio un servizio rimosso da Agenda", () => {
+  it("merge: servizio rimosso da Agenda resta orfano fuori dal totale", () => {
     const merged = mergeCassaDraftWithAppointmentServices({
       draftItems: [
         {
@@ -196,6 +196,15 @@ describe("cassaCheckoutDraft", () => {
           qty: 1,
           staffId: 201,
         },
+        {
+          kind: "product",
+          id: 7,
+          name: "Shampoo",
+          unitPrice: 12,
+          listPrice: 15,
+          qty: 1,
+          staffId: null,
+        },
       ],
       appointmentServices: [
         {
@@ -208,7 +217,12 @@ describe("cassaCheckoutDraft", () => {
       ],
     });
     expect(merged.orphanDraftServiceIds).toEqual([20]);
-    expect(merged.items.map((i) => i.id)).toEqual([10, 20]);
-    expect(merged.items[1]?.unitPrice).toBe(50);
+    expect(merged.orphanDraftServices[0]?.unitPrice).toBe(50);
+    // Colore non entra negli items (niente totale senza scelta esplicita).
+    expect(merged.items.map((i) => `${i.kind}:${i.id}`)).toEqual([
+      "service:10",
+      "product:7",
+    ]);
+    expect(merged.items[0]?.unitPrice).toBe(22);
   });
 });

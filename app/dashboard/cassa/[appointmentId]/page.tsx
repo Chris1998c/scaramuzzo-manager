@@ -313,11 +313,27 @@ useEffect(() => {
             },
           );
         }
-        if (merged.orphanDraftServiceNames.length) {
+        if (merged.orphanDraftServices.length) {
+          const orphans = merged.orphanDraftServices.map((o) => ({ ...o }));
           toast.message(
-            `In bozza restano servizi non più in Agenda: ${merged.orphanDraftServiceNames.join(", ")}`,
+            `Rimossi da Agenda (non in totale): ${merged.orphanDraftServiceNames.join(", ")}`,
             {
-              description: "Rimuovili dal carrello se non vanno più in vendita.",
+              description:
+                "Non vengono incassati finché non li ripristini esplicitamente.",
+              action: {
+                label: "Mantieni in cassa",
+                onClick: () => {
+                  setItems((prev) => {
+                    const existing = new Set(
+                      prev
+                        .filter((p) => p.kind === "service")
+                        .map((p) => p.id),
+                    );
+                    const toAdd = orphans.filter((o) => !existing.has(o.id));
+                    return [...prev, ...(toAdd as CashItem[])];
+                  });
+                },
+              },
             },
           );
         }

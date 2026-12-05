@@ -212,7 +212,8 @@ export type CassaAppointmentServiceSeed = {
  * Unisce bozza Cassa con i servizi attuali dell'appuntamento.
  * - conserva edits reception (prezzo/staff/qty) e prodotti/sconti della bozza
  * - aggiunge servizi Agenda assenti dalla bozza (es. Colore aggiunto in Agenda)
- * - non elimina in silenzio servizi ancora in bozza ma tolti da Agenda (restano in coda)
+ * - servizi in bozza ma tolti da Agenda NON entrano nel carrello/totale:
+ *   restano in `orphanDraftServices` finché la reception non li ripristina esplicitamente
  */
 export function mergeCassaDraftWithAppointmentServices(args: {
   draftItems: CassaDraftLine[];
@@ -221,6 +222,7 @@ export function mergeCassaDraftWithAppointmentServices(args: {
   items: CassaDraftLine[];
   addedServiceIds: number[];
   addedServiceNames: string[];
+  orphanDraftServices: CassaDraftLine[];
   orphanDraftServiceIds: number[];
   orphanDraftServiceNames: string[];
 } {
@@ -267,9 +269,11 @@ export function mergeCassaDraftWithAppointmentServices(args: {
   }
 
   return {
-    items: [...mergedServices, ...orphanDraftServices, ...draftProducts],
+    // Orfani esclusi dal totale finché non ripristinati esplicitamente.
+    items: [...mergedServices, ...draftProducts],
     addedServiceIds,
     addedServiceNames,
+    orphanDraftServices,
     orphanDraftServiceIds: orphanDraftServices.map((s) => s.id),
     orphanDraftServiceNames: orphanDraftServices.map((s) => s.name),
   };
