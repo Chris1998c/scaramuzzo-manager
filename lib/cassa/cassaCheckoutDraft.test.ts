@@ -275,14 +275,98 @@ describe("cassaCheckoutDraft", () => {
           staffId: 201,
         },
       ],
+      agendaLinkedServiceIds: [10, 20],
     });
     expect(merged.orphanDraftServiceIds).toEqual([20]);
     expect(merged.orphanDraftServices[0]?.unitPrice).toBe(50);
+    expect(merged.cassaExtraServices).toHaveLength(0);
+    expect(merged.confirmationReason).toBe("agenda_removed");
     // Colore non entra negli items (niente totale senza scelta esplicita).
     expect(merged.items.map((i) => `${i.kind}:${i.id}`)).toEqual([
       "service:10",
       "product:7",
     ]);
     expect(merged.items[0]?.unitPrice).toBe(22);
+    expect(merged.nextAgendaLinkedServiceIds).toEqual([10]);
+  });
+
+  it("merge: servizio aggiunto solo in Cassa resta nel totale", () => {
+    const merged = mergeCassaDraftWithAppointmentServices({
+      draftItems: [
+        {
+          kind: "service",
+          id: 10,
+          name: "Piega",
+          unitPrice: 25,
+          listPrice: 25,
+          qty: 1,
+          staffId: 73,
+        },
+        {
+          kind: "service",
+          id: 62,
+          name: "Shampoo-Conditioner",
+          unitPrice: 5,
+          listPrice: 5,
+          qty: 1,
+          staffId: 73,
+        },
+      ],
+      appointmentServices: [
+        {
+          service_id: 10,
+          name: "Piega",
+          unitPrice: 25,
+          listPrice: 25,
+          staffId: 73,
+        },
+      ],
+      agendaLinkedServiceIds: [10],
+    });
+    expect(merged.orphanDraftServiceIds).toEqual([]);
+    expect(merged.cassaExtraServices.map((s) => s.id)).toEqual([62]);
+    expect(merged.items.map((i) => `${i.kind}:${i.id}`)).toEqual([
+      "service:10",
+      "service:62",
+    ]);
+  });
+
+  it("merge: bozza legacy senza snapshot conserva la riga ma chiede conferma", () => {
+    const merged = mergeCassaDraftWithAppointmentServices({
+      draftItems: [
+        {
+          kind: "service",
+          id: 10,
+          name: "Piega",
+          unitPrice: 25,
+          listPrice: 25,
+          qty: 1,
+          staffId: 73,
+        },
+        {
+          kind: "service",
+          id: 62,
+          name: "Shampoo-Conditioner",
+          unitPrice: 5,
+          listPrice: 5,
+          qty: 1,
+          staffId: 73,
+        },
+      ],
+      appointmentServices: [
+        {
+          service_id: 10,
+          name: "Piega",
+          unitPrice: 25,
+          listPrice: 25,
+          staffId: 73,
+        },
+      ],
+    });
+    // Senza snapshot non distinguiamo: fuori totale fino a conferma, non perso.
+    expect(merged.confirmationReason).toBe("legacy_ambiguous");
+    expect(merged.orphanDraftServiceIds).toEqual([62]);
+    expect(merged.items.map((i) => i.id)).toEqual([10]);
+    expect(merged.cassaExtraServices).toHaveLength(0);
   });
 });

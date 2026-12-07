@@ -306,6 +306,8 @@ async function main() {
   const mergeRm = mergeCassaDraftWithAppointmentServices({
     draftItems: draftWithColore,
     appointmentServices: seedsRm,
+    // Snapshot Agenda dopo l'add: Colore era linkato → orfano se tolto.
+    agendaLinkedServiceIds: mergeAdd.nextAgendaLinkedServiceIds,
   });
   const coloreInCart = mergeRm.items.some((i) => i.kind === "service" && i.id === coloreId);
   const orphanHasColore = mergeRm.orphanDraftServices.some((i) => i.id === coloreId);
