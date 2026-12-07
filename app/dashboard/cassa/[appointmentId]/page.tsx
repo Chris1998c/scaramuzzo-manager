@@ -118,9 +118,13 @@ export default function CassaPage() {
   const draftCtxRef = useRef<CassaDraftKeyParts | null>(null);
   /** ISO updated_at server dell'ultima bozza nota (conflitto optimistic). */
   const draftBaseUpdatedAtRef = useRef<string | null>(null);
+  /** Service ID Agenda all'ultimo sync bozza (anti-perdita aggiunte Cassa). */
+  const agendaLinkedServiceIdsRef = useRef<number[]>([]);
   const draftPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftPersistInFlightRef = useRef(false);
   const draftPersistQueuedRef = useRef(false);
+  const draftPersistKeepaliveRef = useRef(false);
+  const draftPersistTailRef = useRef<Promise<void>>(Promise.resolve());
   const itemsRef = useRef<CashItem[]>([]);
   const paymentMethodRef = useRef<PaymentMethod>("cash");
   const globalDiscountEurRef = useRef(0);
@@ -179,74 +183,123 @@ export default function CassaPage() {
     setGlobalDiscountPct(remote.payload.globalDiscountPct);
   }
 
-  async function persistCheckoutDraftNow(opts?: { keepalive?: boolean }) {
+  async function persistCheckoutDraftNow(opts?: {
+    keepalive?: boolean;
+  }): Promise<void> {
     const ctx = draftCtxRef.current;
     if (!ctx || !cartHydratedRef.current || saleLockedRef.current) return;
+    if (opts?.keepalive) draftPersistKeepaliveRef.current = true;
+    // Sempre marca dirty: anche se c'è un PUT in volo, l'ultima modifica deve uscire.
+    draftPersistQueuedRef.current = true;
+
     if (draftPersistInFlightRef.current) {
-      draftPersistQueuedRef.current = true;
+      await draftPersistTailRef.current;
       return;
     }
+
+    let resolveTail!: () => void;
+    draftPersistTailRef.current = new Promise<void>((r) => {
+      resolveTail = r;
+    });
     draftPersistInFlightRef.current = true;
-    setDraftSaveStatus("saving");
+
     try {
-      // Mirror locale finché il cloud non conferma (migrazione / offline breve).
-      writeCassaCheckoutDraft({
-        userId: ctx.userId,
-        salonId: ctx.salonId,
-        appointmentId: ctx.appointmentId,
-        items: itemsRef.current,
-        paymentMethod: paymentMethodRef.current,
-        globalDiscountEur: globalDiscountEurRef.current,
-        globalDiscountPct: globalDiscountPctRef.current,
-      });
-      const result = await putCassaCheckoutDraft({
-        appointmentId: ctx.appointmentId,
-        salonId: ctx.salonId,
-        items: itemsRef.current,
-        paymentMethod: paymentMethodRef.current,
-        globalDiscountEur: globalDiscountEurRef.current,
-        globalDiscountPct: globalDiscountPctRef.current,
-        baseUpdatedAt: draftBaseUpdatedAtRef.current,
-        keepalive: opts?.keepalive,
-      });
-      if (saleLockedRef.current) {
-        setDraftSaveStatus("idle");
-        return;
-      }
-      if (!result.ok) {
-        setDraftSaveStatus("conflict");
-        toast.message("Bozza aggiornata da un'altra postazione", {
-          description: "Caricata la versione più recente; le modifiche locali non l'hanno sovrascritta.",
+      while (
+        draftPersistQueuedRef.current &&
+        !saleLockedRef.current &&
+        draftCtxRef.current
+      ) {
+        draftPersistQueuedRef.current = false;
+        const activeCtx = draftCtxRef.current;
+        const useKeepalive = draftPersistKeepaliveRef.current;
+        draftPersistKeepaliveRef.current = false;
+        setDraftSaveStatus("saving");
+
+        // Mirror locale subito (anche se il cloud fallisce le modifiche restano).
+        writeCassaCheckoutDraft({
+          userId: activeCtx.userId,
+          salonId: activeCtx.salonId,
+          appointmentId: activeCtx.appointmentId,
+          items: itemsRef.current,
+          paymentMethod: paymentMethodRef.current,
+          globalDiscountEur: globalDiscountEurRef.current,
+          globalDiscountPct: globalDiscountPctRef.current,
+          agendaLinkedServiceIds: agendaLinkedServiceIdsRef.current,
         });
-        applyRemoteDraftToCart({
-          updated_at: result.draft.updated_at,
-          payload: {
-            items: result.draft.payload.items as CashItem[],
-            paymentMethod: result.draft.payload.paymentMethod,
-            globalDiscountEur: result.draft.payload.globalDiscountEur,
-            globalDiscountPct: result.draft.payload.globalDiscountPct,
-          },
-        });
-        clearCassaCheckoutDraft(ctx);
-        writeCassaCheckoutDraft(
-          cloudPayloadToLocalDraft(result.draft.payload, ctx),
-        );
-        return;
+
+        try {
+          const result = await putCassaCheckoutDraft({
+            appointmentId: activeCtx.appointmentId,
+            salonId: activeCtx.salonId,
+            items: itemsRef.current,
+            paymentMethod: paymentMethodRef.current,
+            globalDiscountEur: globalDiscountEurRef.current,
+            globalDiscountPct: globalDiscountPctRef.current,
+            agendaLinkedServiceIds: agendaLinkedServiceIdsRef.current,
+            baseUpdatedAt: draftBaseUpdatedAtRef.current,
+            keepalive: useKeepalive,
+          });
+          if (saleLockedRef.current) {
+            setDraftSaveStatus("idle");
+            break;
+          }
+          if (!result.ok) {
+            setDraftSaveStatus("conflict");
+            toast.message("Bozza aggiornata da un'altra postazione", {
+              description:
+                "Caricata la versione più recente; le modifiche locali non l'hanno sovrascritta.",
+            });
+            const linked = result.draft.payload.agendaLinkedServiceIds;
+            agendaLinkedServiceIdsRef.current = Array.isArray(linked)
+              ? linked.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+              : agendaLinkedServiceIdsRef.current;
+            applyRemoteDraftToCart({
+              updated_at: result.draft.updated_at,
+              payload: {
+                items: result.draft.payload.items as CashItem[],
+                paymentMethod: result.draft.payload.paymentMethod,
+                globalDiscountEur: result.draft.payload.globalDiscountEur,
+                globalDiscountPct: result.draft.payload.globalDiscountPct,
+              },
+            });
+            clearCassaCheckoutDraft(activeCtx);
+            writeCassaCheckoutDraft(
+              cloudPayloadToLocalDraft(result.draft.payload, activeCtx),
+            );
+            break;
+          }
+          draftBaseUpdatedAtRef.current = result.draft.updated_at;
+          const linkedOk = result.draft.payload.agendaLinkedServiceIds;
+          if (Array.isArray(linkedOk)) {
+            agendaLinkedServiceIdsRef.current = linkedOk
+              .map(Number)
+              .filter((n) => Number.isFinite(n) && n > 0);
+          }
+          clearCassaCheckoutDraft(activeCtx);
+          writeCassaCheckoutDraft(
+            cloudPayloadToLocalDraft(result.draft.payload, activeCtx),
+          );
+          setDraftSaveStatus("saved");
+        } catch (e) {
+          console.error("[cassa] draft persist failed", e);
+          // Conserva modifiche locali; segnala conto non confermato sul server.
+          draftPersistQueuedRef.current = true;
+          if (!saleLockedRef.current) setDraftSaveStatus("error");
+          break;
+        }
       }
-      draftBaseUpdatedAtRef.current = result.draft.updated_at;
-      clearCassaCheckoutDraft(ctx);
-      writeCassaCheckoutDraft(
-        cloudPayloadToLocalDraft(result.draft.payload, ctx),
-      );
-      setDraftSaveStatus("saved");
-    } catch (e) {
-      console.error("[cassa] draft persist failed", e);
-      if (!saleLockedRef.current) setDraftSaveStatus("error");
     } finally {
       draftPersistInFlightRef.current = false;
-      if (draftPersistQueuedRef.current && !saleLockedRef.current) {
-        draftPersistQueuedRef.current = false;
-        void persistCheckoutDraftNow(opts);
+      resolveTail();
+      // Se durante il resolveTail qualcuno ha rimarcato dirty, riparti.
+      if (
+        draftPersistQueuedRef.current &&
+        !saleLockedRef.current &&
+        cartHydratedRef.current
+      ) {
+        void persistCheckoutDraftNow({
+          keepalive: draftPersistKeepaliveRef.current,
+        });
       }
     }
   }
@@ -402,6 +455,7 @@ useEffect(() => {
       let draftPayment: PaymentMethod = "cash";
       let draftDiscEur = 0;
       let draftDiscPct: number | null = null;
+      let draftAgendaLinked: number[] | null = null;
       let migratedFromLocal = false;
       let hadRemoteDraft = false;
       let mergeNeedsPersist = false;
@@ -419,6 +473,11 @@ useEffect(() => {
             draftPayment = remote.draft.payload.paymentMethod;
             draftDiscEur = remote.draft.payload.globalDiscountEur;
             draftDiscPct = remote.draft.payload.globalDiscountPct;
+            draftAgendaLinked = Array.isArray(
+              remote.draft.payload.agendaLinkedServiceIds,
+            )
+              ? remote.draft.payload.agendaLinkedServiceIds!
+              : null;
           }
         } catch (e) {
           console.error("[cassa] draft cloud load failed", e);
@@ -435,6 +494,9 @@ useEffect(() => {
             draftPayment = local.paymentMethod;
             draftDiscEur = local.globalDiscountEur;
             draftDiscPct = local.globalDiscountPct;
+            draftAgendaLinked = Array.isArray(local.agendaLinkedServiceIds)
+              ? local.agendaLinkedServiceIds
+              : null;
             migratedFromLocal = true;
           }
         }
@@ -444,10 +506,15 @@ useEffect(() => {
         const merged = mergeCassaDraftWithAppointmentServices({
           draftItems,
           appointmentServices: appointmentSeeds,
+          agendaLinkedServiceIds: draftAgendaLinked,
         });
+        agendaLinkedServiceIdsRef.current = merged.nextAgendaLinkedServiceIds;
         mergeNeedsPersist =
           merged.addedServiceNames.length > 0 ||
-          merged.orphanDraftServiceNames.length > 0;
+          merged.orphanDraftServiceNames.length > 0 ||
+          // Aggiorna snapshot Agenda anche quando restano solo extra Cassa.
+          (draftAgendaLinked == null &&
+            merged.nextAgendaLinkedServiceIds.length > 0);
         itemsRef.current = merged.items as CashItem[];
         paymentMethodRef.current = draftPayment;
         globalDiscountEurRef.current = draftDiscEur;
@@ -466,13 +533,18 @@ useEffect(() => {
         }
         if (merged.orphanDraftServices.length) {
           const orphans = merged.orphanDraftServices.map((o) => ({ ...o }));
+          const legacyAmbiguous =
+            merged.confirmationReason === "legacy_ambiguous";
           toast.message(
-            `Rimossi da Agenda (non in totale): ${merged.orphanDraftServiceNames.join(", ")}`,
+            legacyAmbiguous
+              ? `Da confermare (bozza precedente): ${merged.orphanDraftServiceNames.join(", ")}`
+              : `Rimossi da Agenda (non in totale): ${merged.orphanDraftServiceNames.join(", ")}`,
             {
-              description:
-                "Non vengono incassati finché non li ripristini esplicitamente.",
+              description: legacyAmbiguous
+                ? "Conservati dalla bozza ma non in totale finché non li confermi."
+                : "Non vengono incassati finché non li ripristini esplicitamente.",
               action: {
-                label: "Mantieni in cassa",
+                label: legacyAmbiguous ? "Conferma in cassa" : "Mantieni in cassa",
                 onClick: () => {
                   setItems((prev) => {
                     const existing = new Set(
@@ -507,6 +579,9 @@ useEffect(() => {
           staffId: seed.staffId,
           ...(seed.accentHex ? { accentHex: seed.accentHex } : {}),
         }));
+        agendaLinkedServiceIdsRef.current = appointmentSeeds
+          .map((s) => Number(s.service_id))
+          .filter((n) => Number.isFinite(n) && n > 0);
         itemsRef.current = seeded;
         paymentMethodRef.current = "cash";
         globalDiscountEurRef.current = 0;
@@ -516,6 +591,7 @@ useEffect(() => {
         setGlobalDiscountEur(0);
         setGlobalDiscountPct(null);
       } else {
+        agendaLinkedServiceIdsRef.current = [];
         itemsRef.current = [];
         paymentMethodRef.current = "cash";
         globalDiscountEurRef.current = 0;
@@ -685,6 +761,7 @@ useEffect(() => {
         clearTimeout(draftPersistTimerRef.current);
         draftPersistTimerRef.current = null;
       }
+      // Fire-and-forget ma coalesced: l'ultima modifica esce anche se c'è già un PUT in volo.
       void persistCheckoutDraftNow({ keepalive: true });
     };
     const onVis = () => {
@@ -1396,27 +1473,38 @@ useEffect(() => {
               Servizi e prodotti in scontrino
             </div>
             {!hasLinkedSale && draftSaveStatus !== "idle" && (
-              <p
-                className={`mt-1 text-[10px] font-medium ${
-                  draftSaveStatus === "saving"
-                    ? "text-white/45"
+              <div className="mt-1 flex flex-wrap items-center gap-2" role="status" aria-live="polite">
+                <p
+                  className={`text-[10px] font-medium ${
+                    draftSaveStatus === "saving"
+                      ? "text-white/45"
+                      : draftSaveStatus === "saved"
+                        ? "text-emerald-300/80"
+                        : draftSaveStatus === "conflict"
+                          ? "text-amber-200/90"
+                          : "text-red-300/90"
+                  }`}
+                >
+                  {draftSaveStatus === "saving"
+                    ? "Bozza in salvataggio…"
                     : draftSaveStatus === "saved"
-                      ? "text-emerald-300/80"
+                      ? "Bozza salvata"
                       : draftSaveStatus === "conflict"
-                        ? "text-amber-200/90"
-                        : "text-red-300/90"
-                }`}
-                role="status"
-                aria-live="polite"
-              >
-                {draftSaveStatus === "saving"
-                  ? "Bozza in salvataggio…"
-                  : draftSaveStatus === "saved"
-                    ? "Bozza salvata"
-                    : draftSaveStatus === "conflict"
-                      ? "Bozza aggiornata da un’altra postazione"
-                      : "Errore salvataggio bozza"}
-              </p>
+                        ? "Bozza aggiornata da un’altra postazione"
+                        : "Conto ancora da salvare"}
+                </p>
+                {draftSaveStatus === "error" && (
+                  <button
+                    type="button"
+                    className="text-[10px] font-semibold text-[#f3d8b6] underline underline-offset-2"
+                    onClick={() => {
+                      void persistCheckoutDraftNow();
+                    }}
+                  >
+                    Riprova salvataggio
+                  </button>
+                )}
+              </div>
             )}
           </div>
           <div className="flex items-center gap-4 text-sm">

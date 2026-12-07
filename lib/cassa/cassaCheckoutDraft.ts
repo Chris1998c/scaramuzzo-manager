@@ -26,6 +26,11 @@ export type CassaCheckoutDraftV1 = {
   paymentMethod: CassaDraftPaymentMethod;
   globalDiscountEur: number;
   globalDiscountPct: number | null;
+  /**
+   * Service ID visti da Agenda all'ultimo sync noto.
+   * Serve a distinguere servizi tolti in Agenda (orfani) da aggiunte solo in Cassa.
+   */
+  agendaLinkedServiceIds?: number[];
 };
 
 export type CassaDraftKeyParts = {
@@ -115,10 +120,22 @@ export function parseCassaCheckoutDraft(
       paymentMethod,
       globalDiscountEur,
       globalDiscountPct,
+      agendaLinkedServiceIds: normalizeAgendaLinkedServiceIds(
+        data.agendaLinkedServiceIds,
+      ),
     };
   } catch {
     return null;
   }
+}
+
+function normalizeAgendaLinkedServiceIds(raw: unknown): number[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const ids = raw
+    .map((x) => Number(x))
+    .filter((n) => Number.isFinite(n) && n > 0)
+    .map((n) => Math.trunc(n));
+  return [...new Set(ids)];
 }
 
 export function readCassaCheckoutDraft(
@@ -153,6 +170,9 @@ export function writeCassaCheckoutDraft(
   ) {
     return;
   }
+  const agendaLinkedServiceIds = normalizeAgendaLinkedServiceIds(
+    draft.agendaLinkedServiceIds,
+  );
   const payload: CassaCheckoutDraftV1 = {
     v: 1,
     appointmentId: draft.appointmentId,
@@ -166,6 +186,7 @@ export function writeCassaCheckoutDraft(
       draft.globalDiscountPct == null
         ? null
         : Math.min(100, Math.max(0, Number(draft.globalDiscountPct))),
+    ...(agendaLinkedServiceIds ? { agendaLinkedServiceIds } : {}),
   };
   try {
     storage.setItem(
@@ -205,6 +226,7 @@ export type CassaCheckoutDraftCloudPayload = {
   paymentMethod: CassaDraftPaymentMethod;
   globalDiscountEur: number;
   globalDiscountPct: number | null;
+  agendaLinkedServiceIds?: number[];
 };
 
 export type CassaDraftSaveStatus = "idle" | "saving" | "saved" | "error" | "conflict";
@@ -231,12 +253,16 @@ export function normalizeCassaDraftCloudPayload(
       : Number.isFinite(Number(pctRaw))
         ? Math.min(100, Math.max(0, Number(pctRaw)))
         : null;
+  const agendaLinkedServiceIds = normalizeAgendaLinkedServiceIds(
+    o.agendaLinkedServiceIds,
+  );
   return {
     v: 1,
     items,
     paymentMethod,
     globalDiscountEur,
     globalDiscountPct,
+    ...(agendaLinkedServiceIds ? { agendaLinkedServiceIds } : {}),
   };
 }
 
@@ -245,7 +271,11 @@ export function toCassaDraftCloudPayload(args: {
   paymentMethod: CassaDraftPaymentMethod;
   globalDiscountEur: number;
   globalDiscountPct: number | null;
+  agendaLinkedServiceIds?: number[] | null;
 }): CassaCheckoutDraftCloudPayload {
+  const agendaLinkedServiceIds = normalizeAgendaLinkedServiceIds(
+    args.agendaLinkedServiceIds,
+  );
   return {
     v: 1,
     items: args.items.map((it) => ({ ...it })),
@@ -255,6 +285,7 @@ export function toCassaDraftCloudPayload(args: {
       args.globalDiscountPct == null
         ? null
         : Math.min(100, Math.max(0, Number(args.globalDiscountPct))),
+    ...(agendaLinkedServiceIds ? { agendaLinkedServiceIds } : {}),
   };
 }
 
@@ -263,6 +294,9 @@ export function cloudPayloadToLocalDraft(
   parts: CassaDraftKeyParts,
   updatedAtMs?: number,
 ): CassaCheckoutDraftV1 {
+  const agendaLinkedServiceIds = normalizeAgendaLinkedServiceIds(
+    payload.agendaLinkedServiceIds,
+  );
   return {
     v: 1,
     appointmentId: parts.appointmentId,
@@ -273,6 +307,7 @@ export function cloudPayloadToLocalDraft(
     paymentMethod: payload.paymentMethod,
     globalDiscountEur: payload.globalDiscountEur,
     globalDiscountPct: payload.globalDiscountPct,
+    ...(agendaLinkedServiceIds ? { agendaLinkedServiceIds } : {}),
   };
 }
 
@@ -315,6 +350,9 @@ export function findLocalCassaCheckoutDraftForAppointment(
         const items = data.items
           .map(normalizeLine)
           .filter((x): x is CassaDraftLine => x != null);
+        const agendaLinkedServiceIds = normalizeAgendaLinkedServiceIds(
+          data.agendaLinkedServiceIds,
+        );
         return {
           v: 1,
           appointmentId,
@@ -333,6 +371,7 @@ export function findLocalCassaCheckoutDraftForAppointment(
               : Number.isFinite(Number(data.globalDiscountPct))
                 ? Math.min(100, Math.max(0, Number(data.globalDiscountPct)))
                 : null,
+          ...(agendaLinkedServiceIds ? { agendaLinkedServiceIds } : {}),
         };
       } catch {
         // skip bad key
@@ -354,26 +393,39 @@ export type CassaAppointmentServiceSeed = {
   accentHex?: string;
 };
 
+export type CassaDraftConfirmationReason =
+  | "agenda_removed"
+  | "legacy_ambiguous";
+
 /**
  * Unisce bozza Cassa con i servizi attuali dell'appuntamento.
  * - conserva edits reception (prezzo/staff/qty) e prodotti/sconti della bozza
  * - aggiunge servizi Agenda assenti dalla bozza (es. Colore aggiunto in Agenda)
- * - servizi in bozza ma tolti da Agenda NON entrano nel carrello/totale:
- *   restano in `orphanDraftServices` finché la reception non li ripristina esplicitamente
+ * - con snapshot: servizi solo-Cassa restano nel totale (`cassaExtraServices`);
+ *   servizi linkati ad Agenda e poi tolti restano fuori totale fino a conferma
+ * - senza snapshot (bozze legacy): non si distingue aggiunta Cassa vs rimozione Agenda →
+ *   la riga è conservata ma fuori totale finché la reception non conferma
  */
 export function mergeCassaDraftWithAppointmentServices(args: {
   draftItems: CassaDraftLine[];
   appointmentServices: CassaAppointmentServiceSeed[];
+  agendaLinkedServiceIds?: number[] | null;
 }): {
   items: CassaDraftLine[];
   addedServiceIds: number[];
   addedServiceNames: string[];
+  cassaExtraServices: CassaDraftLine[];
   orphanDraftServices: CassaDraftLine[];
   orphanDraftServiceIds: number[];
   orphanDraftServiceNames: string[];
+  confirmationReason: CassaDraftConfirmationReason | null;
+  nextAgendaLinkedServiceIds: number[];
 } {
   const draftProducts = args.draftItems.filter((it) => it.kind === "product");
   const draftServices = args.draftItems.filter((it) => it.kind === "service");
+  const linkedKnown = normalizeAgendaLinkedServiceIds(args.agendaLinkedServiceIds);
+  const linkedSet =
+    linkedKnown != null ? new Set(linkedKnown) : null;
 
   const queueByServiceId = new Map<number, CassaDraftLine[]>();
   for (const line of draftServices) {
@@ -385,10 +437,12 @@ export function mergeCassaDraftWithAppointmentServices(args: {
   const mergedServices: CassaDraftLine[] = [];
   const addedServiceIds: number[] = [];
   const addedServiceNames: string[] = [];
+  const nextAgendaLinkedServiceIds: number[] = [];
 
   for (const seed of args.appointmentServices) {
     const sid = Number(seed.service_id);
     if (!isFiniteId(sid)) continue;
+    nextAgendaLinkedServiceIds.push(sid);
     const q = queueByServiceId.get(sid) ?? [];
     const fromDraft = q.shift();
     if (fromDraft) {
@@ -410,17 +464,38 @@ export function mergeCassaDraftWithAppointmentServices(args: {
   }
 
   const orphanDraftServices: CassaDraftLine[] = [];
+  const cassaExtraServices: CassaDraftLine[] = [];
+  let confirmationReason: CassaDraftConfirmationReason | null = null;
+
   for (const q of queueByServiceId.values()) {
-    for (const left of q) orphanDraftServices.push(left);
+    for (const left of q) {
+      if (linkedSet == null) {
+        // Bozza pre-fix: non distinguiamo → conserva riga, conferma prima di addebitare.
+        orphanDraftServices.push(left);
+        confirmationReason = "legacy_ambiguous";
+        continue;
+      }
+      if (linkedSet.has(left.id)) {
+        orphanDraftServices.push(left);
+        if (confirmationReason !== "legacy_ambiguous") {
+          confirmationReason = "agenda_removed";
+        }
+      } else {
+        cassaExtraServices.push(left);
+      }
+    }
   }
 
   return {
-    // Orfani esclusi dal totale finché non ripristinati esplicitamente.
-    items: [...mergedServices, ...draftProducts],
+    // Fuori totale finché non confermati; extra Cassa noti restano nel totale.
+    items: [...mergedServices, ...cassaExtraServices, ...draftProducts],
     addedServiceIds,
     addedServiceNames,
+    cassaExtraServices,
     orphanDraftServices,
     orphanDraftServiceIds: orphanDraftServices.map((s) => s.id),
     orphanDraftServiceNames: orphanDraftServices.map((s) => s.name),
+    confirmationReason,
+    nextAgendaLinkedServiceIds: [...new Set(nextAgendaLinkedServiceIds)],
   };
 }

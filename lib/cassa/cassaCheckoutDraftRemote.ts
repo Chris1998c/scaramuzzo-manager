@@ -60,6 +60,7 @@ export async function putCassaCheckoutDraft(args: {
   paymentMethod: CassaDraftPaymentMethod;
   globalDiscountEur: number;
   globalDiscountPct: number | null;
+  agendaLinkedServiceIds?: number[] | null;
   baseUpdatedAt: string | null;
   keepalive?: boolean;
   signal?: AbortSignal;
@@ -69,6 +70,7 @@ export async function putCassaCheckoutDraft(args: {
     paymentMethod: args.paymentMethod,
     globalDiscountEur: args.globalDiscountEur,
     globalDiscountPct: args.globalDiscountPct,
+    agendaLinkedServiceIds: args.agendaLinkedServiceIds,
   });
   const res = await fetch("/api/cassa/drafts", {
     method: "PUT",
