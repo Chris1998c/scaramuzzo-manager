@@ -16,6 +16,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { PageHeader, StatChip } from "@/components/ui/PageHeader";
 import PresenzeSalonSync from "./PresenzeSalonSync";
 import PresenzeFilters from "./PresenzeFilters";
+import PresenzeManualClock from "./PresenzeManualClock";
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
@@ -160,6 +161,10 @@ export default async function PresenzePage({
           periodSpanDays={resolved.dateRange.spanDays}
         />
       </Suspense>
+
+      {resolved.salonId != null ? (
+        <PresenzeManualClock salonId={resolved.salonId} />
+      ) : null}
 
       <section className="overflow-hidden rounded-2xl border border-white/10 bg-scz-dark">
         <div className="border-b border-white/10 bg-black/20 px-5 py-3.5">
