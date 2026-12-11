@@ -3,6 +3,7 @@ import { createServerSupabase } from "@/lib/supabaseServer";
 import { getFiscalDocumentBySaleId } from "@/lib/fiscal/getFiscalDocumentBySaleId";
 import { computeVoidFiscalEligibility } from "@/lib/fiscal/voidFiscalEligibility";
 import { isUncertainFiscalVoid } from "@/lib/fiscal/uncertainFiscalVoid";
+import { getEmitSaleReceiptView } from "@/lib/fiscal/enqueueDeferredSaleReceipt";
 import { getUserAccess } from "@/lib/getUserAccess";
 
 export const runtime = "nodejs";
@@ -88,6 +89,20 @@ export async function GET(req: Request) {
       latestCancelledVoidJobId: cancelled_void_job?.job_id ?? null,
     });
 
+    const emitView = await getEmitSaleReceiptView(saleId);
+    const emit_receipt = emitView
+      ? {
+          action: emitView.eligibility.action,
+          can_emit: emitView.eligibility.can_emit,
+          can_retry: emitView.eligibility.can_retry,
+          block_reason: emitView.eligibility.block_reason,
+          retry_job_id: emitView.eligibility.retry_job_id,
+          payment: emitView.payment,
+          payment_error: emitView.payment_error,
+          active_job: emitView.active_job,
+        }
+      : null;
+
     return NextResponse.json({
       ok: true,
       sale_id: saleId,
@@ -102,6 +117,7 @@ export async function GET(req: Request) {
       void_blocked_reason: uncertain
         ? "Esito fiscale da verificare sulla stampante Epson (void processing cancellato)."
         : voidEligibility.reason,
+      emit_receipt,
     });
   } catch (e) {
     console.error("GET /api/cassa/fiscal-document", e);

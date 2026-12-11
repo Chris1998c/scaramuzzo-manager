@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import { X } from "lucide-react";
 import FiscalDocumentCard from "@/components/cassa/FiscalDocumentCard";
+import type { EmitReceiptView } from "@/lib/fiscal/fiscalDocumentTypes";
 import type { TodaySaleRow } from "@/lib/cassa/listTodaySales";
 import { todaySaleReceiptLabel } from "@/lib/cassa/todaySaleReceiptLabel";
 
@@ -51,6 +53,9 @@ export default function TodaySalesPanel({ open, salonId, onClose }: Props) {
   const [day, setDay] = useState<string | null>(null);
   const [sales, setSales] = useState<TodaySaleRow[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [emitView, setEmitView] = useState<EmitReceiptView | null>(null);
+  const [emitBusy, setEmitBusy] = useState(false);
+  const [fiscalRefreshKey, setFiscalRefreshKey] = useState(0);
 
   const load = useCallback(async () => {
     if (!salonId) return;
@@ -68,6 +73,7 @@ export default function TodaySalesPanel({ open, salonId, onClose }: Props) {
       setDay(typeof data.day === "string" ? data.day : null);
       setSales(Array.isArray(data.sales) ? data.sales : []);
       setSelectedId(null);
+      setEmitView(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Errore di rete");
       setSales([]);
@@ -81,6 +87,44 @@ export default function TodaySalesPanel({ open, salonId, onClose }: Props) {
     if (!open || !salonId) return;
     void load();
   }, [open, salonId, load]);
+
+  const onEmitReceiptChange = useCallback((view: EmitReceiptView | null) => {
+    setEmitView(view);
+  }, []);
+
+  async function submitEmitFromHeader() {
+    if (!selectedId || emitBusy) return;
+    if (!emitView?.can_emit && !emitView?.can_retry) return;
+    setEmitBusy(true);
+    try {
+      const res = await fetch("/api/cassa/emit-receipt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sale_id: selectedId }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        action?: string;
+        job_id?: number;
+        payment_label?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error ?? "Errore emissione scontrino");
+      }
+      toast.success(
+        data.action === "retry"
+          ? `Riprova stampa accodata (job #${data.job_id})`
+          : `Scontrino accodato (job #${data.job_id}) · ${data.payment_label ?? ""}`.trim(),
+      );
+      setFiscalRefreshKey((k) => k + 1);
+      void load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Errore emissione scontrino");
+    } finally {
+      setEmitBusy(false);
+    }
+  }
 
   if (!open) return null;
 
@@ -132,9 +176,13 @@ export default function TodaySalesPanel({ open, salonId, onClose }: Props) {
                 <li key={sale.id}>
                   <button
                     type="button"
-                    onClick={() =>
-                      setSelectedId((cur) => (cur === sale.id ? null : sale.id))
-                    }
+                    onClick={() => {
+                      setSelectedId((cur) => {
+                        const next = cur === sale.id ? null : sale.id;
+                        setEmitView(null);
+                        return next;
+                      });
+                    }}
                     className={`w-full text-left px-3 py-2.5 hover:bg-white/[0.04] transition-colors ${
                       active ? "bg-white/[0.06]" : ""
                     }`}
@@ -189,8 +237,39 @@ export default function TodaySalesPanel({ open, salonId, onClose }: Props) {
                   Apri in Cassa
                 </button>
               ) : null}
+              {emitView?.can_emit ? (
+                <button
+                  type="button"
+                  disabled={emitBusy}
+                  onClick={() => void submitEmitFromHeader()}
+                  className="h-8 px-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-100 text-xs font-semibold hover:bg-emerald-500/25 disabled:opacity-50"
+                  title={
+                    emitView.payment
+                      ? `${emitView.payment.label} · € ${emitView.payment.total_amount
+                          .toFixed(2)
+                          .replace(".", ",")}`
+                      : undefined
+                  }
+                >
+                  {emitBusy ? "Invio…" : "Emetti scontrino"}
+                </button>
+              ) : null}
+              {emitView?.can_retry ? (
+                <button
+                  type="button"
+                  disabled={emitBusy}
+                  onClick={() => void submitEmitFromHeader()}
+                  className="h-8 px-2.5 rounded-lg border border-amber-400/40 bg-amber-500/15 text-amber-50 text-xs font-semibold hover:bg-amber-500/25 disabled:opacity-50"
+                >
+                  {emitBusy ? "Invio…" : "Riprova stampa"}
+                </button>
+              ) : null}
             </div>
-            <FiscalDocumentCard saleId={selected.id} />
+            <FiscalDocumentCard
+              key={`${selected.id}-${fiscalRefreshKey}`}
+              saleId={selected.id}
+              onEmitReceiptChange={onEmitReceiptChange}
+            />
           </div>
         ) : null}
       </div>

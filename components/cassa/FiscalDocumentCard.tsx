@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FileText, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
-import type { FiscalDocumentBySaleResponse } from "@/lib/fiscal/fiscalDocumentTypes";
+import type {
+  EmitReceiptView,
+  FiscalDocumentBySaleResponse,
+} from "@/lib/fiscal/fiscalDocumentTypes";
 import {
   uncertainFiscalVoidBannerCopy,
   uncertainFiscalVoidModalCopy,
@@ -14,6 +17,8 @@ import {
 type Props = {
   saleId: number;
   className?: string;
+  /** Notifica il padre (es. TodaySalesPanel) per il bottone «Emetti scontrino». */
+  onEmitReceiptChange?: (view: EmitReceiptView | null) => void;
 };
 
 const FISCAL_STATUS_META: Record<
@@ -108,7 +113,11 @@ function Field({
   );
 }
 
-export default function FiscalDocumentCard({ saleId, className = "" }: Props) {
+export default function FiscalDocumentCard({
+  saleId,
+  className = "",
+  onEmitReceiptChange,
+}: Props) {
  const [loading, setLoading] = useState(true);
  const [refreshing, setRefreshing] = useState(false);
  const [error, setError] = useState<string | null>(null);
@@ -116,6 +125,10 @@ export default function FiscalDocumentCard({ saleId, className = "" }: Props) {
  const [saleStatus, setSaleStatus] = useState<string | null>(null);
  const [canVoidFiscal, setCanVoidFiscal] = useState(false);
  const [voidBlockedReason, setVoidBlockedReason] = useState<string | null>(null);
+ const [emitReceipt, setEmitReceipt] = useState<EmitReceiptView | null>(null);
+ const [emitBusy, setEmitBusy] = useState(false);
+ const onEmitReceiptChangeRef = useRef(onEmitReceiptChange);
+ onEmitReceiptChangeRef.current = onEmitReceiptChange;
  const [document, setDocument] =
  useState<FiscalDocumentBySaleResponse["document"]>(null);
 
@@ -159,8 +172,12 @@ export default function FiscalDocumentCard({ saleId, className = "" }: Props) {
  setUncertainVoid(!!data.uncertain_fiscal_void);
  setCanResolveUncertain(!!data.can_resolve_uncertain_void);
  setDocument(data.document ?? null);
+ const emit = data.emit_receipt ?? null;
+ setEmitReceipt(emit);
+ onEmitReceiptChangeRef.current?.(emit);
  } catch (e) {
  setError(e instanceof Error ? e.message : "Errore di rete");
+ onEmitReceiptChangeRef.current?.(null);
  } finally {
  setLoading(false);
  setRefreshing(false);
@@ -168,6 +185,39 @@ export default function FiscalDocumentCard({ saleId, className = "" }: Props) {
  },
  [saleId],
  );
+
+ async function submitEmitOrRetry() {
+   if (!emitReceipt || emitBusy) return;
+   if (!emitReceipt.can_emit && !emitReceipt.can_retry) return;
+   setEmitBusy(true);
+   try {
+     const res = await fetch("/api/cassa/emit-receipt", {
+       method: "POST",
+       headers: { "Content-Type": "application/json" },
+       body: JSON.stringify({ sale_id: saleId }),
+     });
+     const data = (await res.json()) as {
+       ok?: boolean;
+       error?: string;
+       action?: string;
+       job_id?: number;
+       payment_label?: string;
+     };
+     if (!res.ok || !data.ok) {
+       throw new Error(data.error ?? "Errore emissione scontrino");
+     }
+     toast.success(
+       data.action === "retry"
+         ? `Riprova stampa accodata (job #${data.job_id})`
+         : `Scontrino accodato (job #${data.job_id}) · ${data.payment_label ?? ""}`.trim(),
+     );
+     await load({ silent: true });
+   } catch (e) {
+     toast.error(e instanceof Error ? e.message : "Errore emissione scontrino");
+   } finally {
+     setEmitBusy(false);
+   }
+ }
 
  useEffect(() => {
  void load();
@@ -373,6 +423,57 @@ export default function FiscalDocumentCard({ saleId, className = "" }: Props) {
      )}
    </div>
  )}
+
+ {!loading && !error && emitReceipt ? (
+ <div className="rounded-xl border border-white/10 bg-black/25 px-4 py-3 space-y-2">
+   <div className="text-xs font-medium text-white/40">Pagamento scontrino (sola lettura)</div>
+   {emitReceipt.payment ? (
+     <div className="text-sm font-semibold text-[#f3d8b6]">
+       {emitReceipt.payment.label}
+       <span className="text-white/50 font-medium">
+         {" "}
+         · € {emitReceipt.payment.total_amount.toFixed(2).replace(".", ",")}
+       </span>
+     </div>
+   ) : (
+     <p className="text-sm text-amber-200/90">
+       {emitReceipt.payment_error ??
+         "Pagamento non determinabile: emissione bloccata."}
+     </p>
+   )}
+   {emitReceipt.active_job ? (
+     <p className="text-xs text-white/45">
+       Job #{emitReceipt.active_job.id} · {emitReceipt.active_job.status}
+       {emitReceipt.active_job.error_message
+         ? ` · ${emitReceipt.active_job.error_message}`
+         : ""}
+     </p>
+   ) : null}
+   {emitReceipt.block_reason && !emitReceipt.can_emit && !emitReceipt.can_retry ? (
+     <p className="text-xs text-white/45">{emitReceipt.block_reason}</p>
+   ) : null}
+   {emitReceipt.can_retry ? (
+     <button
+       type="button"
+       disabled={emitBusy}
+       onClick={() => void submitEmitOrRetry()}
+       className="min-h-[40px] px-4 rounded-xl border border-amber-400/35 bg-amber-500/15 text-amber-50 text-[10px] font-black uppercase tracking-[0.14em] hover:bg-amber-500/25 disabled:opacity-50"
+     >
+       {emitBusy ? "Invio…" : "Riprova stampa"}
+     </button>
+   ) : null}
+   {emitReceipt.can_emit ? (
+     <button
+       type="button"
+       disabled={emitBusy}
+       onClick={() => void submitEmitOrRetry()}
+       className="min-h-[40px] px-4 rounded-xl border border-emerald-500/35 bg-emerald-500/15 text-emerald-100 text-[10px] font-black uppercase tracking-[0.14em] hover:bg-emerald-500/25 disabled:opacity-50"
+     >
+       {emitBusy ? "Invio…" : "Emetti scontrino"}
+     </button>
+   ) : null}
+ </div>
+ ) : null}
 
  {!loading && !error && !document && (
  <div className="rounded-xl border border-dashed border-white/15 bg-black/20 px-5 py-6 text-center">

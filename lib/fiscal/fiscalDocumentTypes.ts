@@ -24,6 +24,31 @@ export type VoidVoidJobInfo = {
   status: string;
 };
 
+export type EmitReceiptPaymentSummary = {
+  label: string;
+  method: "cash" | "card" | "mixed";
+  total_amount: number;
+  cash_amount: number;
+  card_amount: number;
+};
+
+export type EmitReceiptActiveJob = {
+  id: number;
+  status: string;
+  error_message?: string | null;
+};
+
+export type EmitReceiptView = {
+  action: "emit" | "retry" | "show_status" | "blocked";
+  can_emit: boolean;
+  can_retry: boolean;
+  block_reason: string | null;
+  retry_job_id: number | null;
+  payment: EmitReceiptPaymentSummary | null;
+  payment_error: string | null;
+  active_job: EmitReceiptActiveJob | null;
+};
+
 export type FiscalDocumentBySaleResponse = {
   ok: boolean;
   error?: string;
@@ -38,4 +63,5 @@ export type FiscalDocumentBySaleResponse = {
   can_resolve_uncertain_void?: boolean;
   can_void_fiscal?: boolean;
   void_blocked_reason?: string | null;
+  emit_receipt?: EmitReceiptView | null;
 };
