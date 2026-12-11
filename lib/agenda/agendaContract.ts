@@ -13,7 +13,8 @@ export const AGENDA_LIST_SELECT = `
   customer_id,
   customer:customer_id (
     first_name,
-    last_name
+    last_name,
+    phone
   ),
   appointment_services (
     id,
@@ -35,7 +36,12 @@ export const AGENDA_LIST_SELECT = `
   )
 `;
 
-export type AgendaCustomer = { first_name: string; last_name: string };
+export type AgendaCustomer = {
+  first_name: string;
+  last_name: string;
+  /** Presente solo se già leggibile dal SELECT agenda (niente fetch per scheda). */
+  phone?: string | null;
+};
 
 export type AgendaServiceEmbed = {
   id: number;
@@ -435,6 +441,12 @@ export function normalizeAgendaRows(raw: unknown[] | null): AgendaAppointment[] 
       customers: {
         first_name: String(c?.first_name ?? ""),
         last_name: String(c?.last_name ?? ""),
+        phone: (() => {
+          const p = c?.phone;
+          if (p == null) return null;
+          const s = String(p).trim();
+          return s || null;
+        })(),
       },
       appointment_services: lines.map((ln) => {
         const dur = safeDuration(ln.duration_minutes);

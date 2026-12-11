@@ -1,9 +1,10 @@
 "use client";
 
 import React from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { motion, useMotionValue, useTransform } from "framer-motion";
-import { useMemo, useRef, useState, useEffect, useCallback } from "react";
+import { useMemo, useRef, useState, useEffect, useCallback, useId } from "react";
 import { createClient } from "@/lib/supabaseClient";
 import { SLOT_MINUTES, timeFromTs } from "./utils";
 import { useAgendaSlotPx } from "./AgendaSlotPxContext";
@@ -46,6 +47,10 @@ import {
   setAgendaActionsMenuOpenId,
   subscribeAgendaActionsMenu,
 } from "@/lib/agenda/agendaActionsMenuExclusive";
+import {
+  formatServiceBoxCustomerName,
+  formatServiceBoxCustomerTooltip,
+} from "@/lib/agenda/serviceBoxCustomerTooltip";
 
 /** Altezza minima card: ~1.35 slot o 56px — leggibilità senza blocchi enormi. */
 const CARD_MIN_HEIGHT_SLOTS = 1.35;
@@ -130,6 +135,15 @@ function serviceBoxPropsEqual(prev: Props, next: Props): boolean {
   if (prev.line.duration_processing !== next.line.duration_processing) return false;
   if (prev.line.need_processing !== next.line.need_processing) return false;
   if (prev.appointment.status !== next.appointment.status) return false;
+  if (prev.appointment.customers?.first_name !== next.appointment.customers?.first_name) {
+    return false;
+  }
+  if (prev.appointment.customers?.last_name !== next.appointment.customers?.last_name) {
+    return false;
+  }
+  if ((prev.appointment.customers?.phone ?? null) !== (next.appointment.customers?.phone ?? null)) {
+    return false;
+  }
   if (
     (prev.appointment.appointment_services?.length ?? 0) !==
     (next.appointment.appointment_services?.length ?? 0)
@@ -193,6 +207,13 @@ function ServiceBox({
   const [dragging, setDragging] = useState(false);
   const [resizing, setResizing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const customerNameRef = useRef<HTMLHeadingElement | null>(null);
+  const [customerTooltipOpen, setCustomerTooltipOpen] = useState(false);
+  const [customerTooltipPos, setCustomerTooltipPos] = useState<{
+    left: number;
+    top: number;
+  } | null>(null);
+  const customerTooltipId = useId();
 
   const x = useMotionValue(0);
   const y = useMotionValue(0);
@@ -328,8 +349,38 @@ function ServiceBox({
     laneCount: Number(laneCount) || 1,
   });
 
-  const customerName =
-    `${appointment.customers.first_name} ${appointment.customers.last_name}`.trim() || "Cliente";
+  const customerName = formatServiceBoxCustomerName(appointment.customers);
+  const customerTooltip = formatServiceBoxCustomerTooltip(appointment.customers);
+
+  const updateCustomerTooltipPos = useCallback(() => {
+    const el = customerNameRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setCustomerTooltipPos({
+      left: Math.min(Math.max(8, r.left + r.width / 2), window.innerWidth - 8),
+      top: Math.max(8, r.top - 8),
+    });
+  }, []);
+
+  const showCustomerTooltip = useCallback(() => {
+    updateCustomerTooltipPos();
+    setCustomerTooltipOpen(true);
+  }, [updateCustomerTooltipPos]);
+
+  const hideCustomerTooltip = useCallback(() => {
+    setCustomerTooltipOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!customerTooltipOpen) return;
+    const onScrollOrResize = () => updateCustomerTooltipPos();
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [customerTooltipOpen, updateCustomerTooltipPos]);
 
   const svcName = String(line.services?.name ?? "Servizio").trim() || "Servizio";
   const accentColor = String(line.services?.color_code || "").trim() || "#a8754f";
@@ -698,8 +749,14 @@ function ServiceBox({
           <div className={`relative z-10 flex-1 min-w-0 pl-2 pr-6 ${compact ? "py-1.5" : "py-1.5"}`}>
             <div className="w-full min-w-0 flex flex-col gap-0.5 justify-start">
               <h4
-                title={customerName}
-                className={`font-semibold text-[#f3d8b6] leading-snug line-clamp-2 break-words tracking-tight ${
+                ref={customerNameRef}
+                tabIndex={0}
+                aria-describedby={customerTooltipOpen ? customerTooltipId : undefined}
+                onMouseEnter={showCustomerTooltip}
+                onMouseLeave={hideCustomerTooltip}
+                onFocus={showCustomerTooltip}
+                onBlur={hideCustomerTooltip}
+                className={`font-semibold text-[#f3d8b6] leading-snug line-clamp-2 break-words tracking-tight outline-none focus-visible:ring-1 focus-visible:ring-[#f3d8b6]/50 rounded-sm ${
                   compact ? "text-[12px]" : "text-[14px]"
                 }`}
               >
@@ -880,6 +937,23 @@ function ServiceBox({
           />
         </>
       ) : null}
+      {customerTooltipOpen &&
+      customerTooltipPos &&
+      !dragging &&
+      !resizing &&
+      typeof document !== "undefined"
+        ? createPortal(
+            <div
+              id={customerTooltipId}
+              role="tooltip"
+              className="pointer-events-none fixed z-[200] max-w-[16rem] -translate-x-1/2 -translate-y-full rounded-md border border-white/15 bg-[#1a120e] px-2 py-1 text-[11px] font-medium leading-snug text-[#f3d8b6] shadow-[0_8px_24px_rgba(0,0,0,0.45)]"
+              style={{ left: customerTooltipPos.left, top: customerTooltipPos.top }}
+            >
+              {customerTooltip}
+            </div>,
+            document.body,
+          )
+        : null}
     </motion.div>
   );
 }

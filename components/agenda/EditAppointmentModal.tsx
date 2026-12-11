@@ -34,6 +34,7 @@ import { agendaGridDayStartLabel, generateHours, SLOT_MINUTES } from "./utils";
 import {
   buildSequentialServiceTimeline,
   filterServicesByQuery,
+  isServiceCompositionUnchanged,
   numOr,
   resolveGridStartTime,
   timelineEndTimeLabel,
@@ -65,7 +66,26 @@ interface Props {
   close: () => void;
   appointment: AgendaAppointment;
   selectedDay: string;
-  onUpdated?: () => void;
+  /** Dopo salvataggio: `date` = giorno di destinazione (YYYY-MM-DD) se spostato. */
+  onUpdated?: (result?: { date?: string }) => void;
+}
+
+function isoDateLocal(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function tomorrowISO(): string {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() + 1);
+  return isoDateLocal(d);
+}
+
+function dateFromTsSafe(ts: string): string {
+  const s = String(ts || "");
+  const day = s.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : "";
 }
 
 type EditStaffRow = { id: number | null; name: string };
@@ -112,6 +132,8 @@ export default function EditAppointmentModal({
   >({});
   const [qService, setQService] = useState("");
   const [notes, setNotes] = useState<string>("");
+  /** Source of truth submit/UI per data (YYYY-MM-DD). */
+  const [selectedAppointmentDate, setSelectedAppointmentDate] = useState<string>("");
   /** Source of truth submit/UI per orario (non usare appointment.start_time dopo init). */
   const [selectedStartTime, setSelectedStartTime] = useState<string>("08:00");
   const seededAppointmentIdRef = useRef<string | number | null>(null);
@@ -159,21 +181,32 @@ export default function EditAppointmentModal({
     setErr("");
     setSaving(false);
     setNeedsServerReload(false);
-    void loadCatalogAndStaff();
 
-    if (!appointment) return;
+    if (!appointment) {
+      void loadCatalogAndStaff(selectedDay);
+      return;
+    }
     const apptId = appointment.id;
-    if (seededAppointmentIdRef.current === apptId) return;
-
-    seededAppointmentIdRef.current = apptId;
-    resetTouches();
-    setCustomerId(String(appointment.customer_id ?? ""));
-    seedServicesFromAppointment(appointment);
-    setNotes(String(appointment.notes ?? ""));
-    setSelectedStartTime(
-      resolveGridStartTime(timeFromTsSafe(appointment.start_time), hours),
-    );
+    const day =
+      dateFromTsSafe(appointment.start_time) || selectedDay || isoDateLocal(new Date());
+    if (seededAppointmentIdRef.current !== apptId) {
+      seededAppointmentIdRef.current = apptId;
+      resetTouches();
+      setCustomerId(String(appointment.customer_id ?? ""));
+      seedServicesFromAppointment(appointment);
+      setNotes(String(appointment.notes ?? ""));
+      setSelectedAppointmentDate(day);
+      setSelectedStartTime(
+        resolveGridStartTime(timeFromTsSafe(appointment.start_time), hours),
+      );
+    }
+    void loadCatalogAndStaff(day);
   }, [isOpen, activeSalonId, appointment?.id, selectedDay, resetTouches]);
+
+  const agendaDay =
+    selectedAppointmentDate ||
+    dateFromTsSafe(appointment?.start_time ?? "") ||
+    selectedDay;
 
   useEffect(() => {
     if (!isOpen || !appointment || hours.length === 0) return;
@@ -192,7 +225,7 @@ export default function EditAppointmentModal({
     [markCustomerTouched],
   );
 
-  async function loadCatalogAndStaff() {
+  async function loadCatalogAndStaff(forDay?: string) {
     if (!activeSalonId) {
       setServices([]);
       setStaffAll([]);
@@ -201,13 +234,19 @@ export default function EditAppointmentModal({
       return;
     }
 
+    const day =
+      forDay ||
+      selectedAppointmentDate ||
+      dateFromTsSafe(appointment?.start_time ?? "") ||
+      selectedDay;
+
     try {
       const salonId = Number(activeSalonId);
       const [svcRows, rows, scheduleMap, opSnap] = await Promise.all([
         fetchAgendaServices(supabase, salonId),
         fetchActiveStaffForSalon(supabase, salonId, "id, name"),
         fetchStaffScheduleForSalon(supabase, salonId),
-        fetchOperationalCalendarSnapshot(supabase, salonId, selectedDay),
+        fetchOperationalCalendarSnapshot(supabase, salonId, day),
       ]);
       setServices(svcRows ?? []);
       setStaffAll((rows as EditStaffRow[]) ?? []);
@@ -221,6 +260,17 @@ export default function EditAppointmentModal({
       setOperationalSnapshot({ salonDay: null, staffOverrides: new Map() });
     }
   }
+
+  useEffect(() => {
+    if (!isOpen || !activeSalonId || !agendaDay) return;
+    void fetchOperationalCalendarSnapshot(
+      supabase,
+      Number(activeSalonId),
+      agendaDay,
+    ).then(setOperationalSnapshot).catch(() => {
+      setOperationalSnapshot({ salonDay: null, staffOverrides: new Map() });
+    });
+  }, [isOpen, activeSalonId, agendaDay, supabase]);
 
   const servicesForUi = useMemo(() => {
     const byId = new Map<number, ServiceRow>();
@@ -259,14 +309,14 @@ export default function EditAppointmentModal({
     return filterStaffForOperationalAgendaModal(
       staffAll,
       staffScheduleMap,
-      selectedDay,
+      agendaDay,
       operationalSnapshot,
       staffIncludeIds,
     );
   }, [
     staffAll,
     staffScheduleMap,
-    selectedDay,
+    agendaDay,
     operationalSnapshot,
     staffIncludeIds,
   ]);
@@ -290,6 +340,9 @@ export default function EditAppointmentModal({
     setCustomerId(String(appointment.customer_id ?? ""));
     seedServicesFromAppointment(appointment);
     setNotes(String(appointment.notes ?? ""));
+    setSelectedAppointmentDate(
+      dateFromTsSafe(appointment.start_time) || selectedDay || isoDateLocal(new Date()),
+    );
     setSelectedStartTime(
       resolveGridStartTime(timeFromTsSafe(appointment.start_time), hours),
     );
@@ -349,13 +402,13 @@ export default function EditAppointmentModal({
   const serviceTimeline = useMemo(
     () =>
       buildSequentialServiceTimeline({
-        currentDate: selectedDay,
+        currentDate: agendaDay,
         startTime: selectedStartTime,
         serviceIds: selectedServiceIds,
         services: servicesForUi,
         slotMinutes: SLOT_MINUTES,
       }),
-    [selectedServiceIds, servicesForUi, selectedDay, selectedStartTime],
+    [selectedServiceIds, servicesForUi, agendaDay, selectedStartTime],
   );
 
   const totalMinutes = useMemo(
@@ -364,8 +417,8 @@ export default function EditAppointmentModal({
   );
 
   const previewEndTime = useMemo(
-    () => timelineEndTimeLabel(selectedDay, selectedStartTime, totalMinutes),
-    [selectedDay, selectedStartTime, totalMinutes],
+    () => timelineEndTimeLabel(agendaDay, selectedStartTime, totalMinutes),
+    [agendaDay, selectedStartTime, totalMinutes],
   );
 
   const filteredServicesForUi = useMemo(
@@ -385,9 +438,23 @@ export default function EditAppointmentModal({
 
     const customer_id = customerId ? String(customerId) : null;
     if (!customer_id) return setErr("Seleziona un cliente valido.");
+    if (!agendaDay || !/^\d{4}-\d{2}-\d{2}$/.test(agendaDay)) {
+      return setErr("Seleziona una data valida.");
+    }
     if (!selectedStartTime) return setErr("Seleziona un orario.");
     if (!selectedServiceIds.length) {
       return setErr("Aggiungi almeno un servizio prima di salvare.");
+    }
+
+    const originalDay =
+      dateFromTsSafe(appointment.start_time) || selectedDay;
+    const dateChanged = agendaDay !== originalDay;
+    const statusLower = String(appointment.status ?? "").toLowerCase();
+    if (dateChanged && statusLower === "in_sala") {
+      return setErr("Appuntamento in sala: spostamento data non consentito.");
+    }
+    if (dateChanged && appointment.sale_id != null) {
+      return setErr("Appuntamento collegato a una vendita: modifica non consentita.");
     }
 
     setSaving(true);
@@ -395,15 +462,24 @@ export default function EditAppointmentModal({
     try {
       const oldStart = parseLocal(appointment.start_time);
       const newStart = snapToAgendaSlot(
-        parseLocal(`${selectedDay}T${selectedStartTime}:00`),
+        parseLocal(`${agendaDay}T${selectedStartTime}:00`),
       );
       const deltaMs = newStart.getTime() - oldStart.getTime();
       const timeChanged = deltaMs !== 0;
+      const compositionUnchanged = isServiceCompositionUnchanged(
+        appointment.appointment_services ?? [],
+        selectedServiceIds,
+        serviceAssignments,
+      );
 
       const payload: Record<string, unknown> = {
         customer_id,
         notes: notes?.trim() || null,
-        services: selectedServiceIds.map((sid) => {
+      };
+      if (timeChanged) payload.start_time = toNoZ(newStart);
+      // Solo data/orario (o meta): sposta le righe esistenti — non riscrivere da catalogo.
+      if (!compositionUnchanged) {
+        payload.services = selectedServiceIds.map((sid) => {
           const s = servicesForUi.find((x) => x.id === sid);
           if (!s) {
             throw new Error(`Servizio non disponibile nel catalogo agenda (id ${sid}).`);
@@ -415,9 +491,8 @@ export default function EditAppointmentModal({
             price: numOr(s.price, 0),
             vat_rate: numOr(s.vat_rate, 22),
           };
-        }),
-      };
-      if (timeChanged) payload.start_time = toNoZ(newStart);
+        });
+      }
 
       const res = await fetch(`/api/agenda/appointments/${appointment.id}`, {
         method: "PATCH",
@@ -439,7 +514,7 @@ export default function EditAppointmentModal({
         toast.warning(json.warning.trim());
       }
 
-      onUpdated?.();
+      onUpdated?.({ date: agendaDay });
       close();
     } catch (e: unknown) {
       console.error(e);
@@ -600,7 +675,10 @@ export default function EditAppointmentModal({
     sale_id: appointment?.sale_id,
   });
   const formLocked = disablePortaInSalaAndCassa;
+  const dateLocked =
+    formLocked || status === "in_sala" || appointment?.sale_id != null;
   const canOpenClienteSchede = Boolean(getClienteIdForSchedeLink());
+  const tomorrowDate = tomorrowISO();
 
   if (!isOpen) return null;
 
@@ -622,7 +700,7 @@ export default function EditAppointmentModal({
             </h2>
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-white/55">
               <span>
-                {selectedDay} · {headerTime}
+                {agendaDay} · {headerTime}
               </span>
               <span className="w-px h-2.5 bg-white/20" />
               <span
@@ -828,7 +906,7 @@ export default function EditAppointmentModal({
                                 st.name,
                                 st.id,
                                 staffScheduleMap,
-                                selectedDay,
+                                agendaDay,
                                 operationalSnapshot,
                               )}
                             </option>
@@ -943,25 +1021,53 @@ export default function EditAppointmentModal({
                 />
               </div>
 
-              <div className="space-y-1">
-                <div className="text-[11px] font-medium text-white/45">
-                  Orario
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="text-[11px] font-medium text-white/45">Data</div>
+                    <button
+                      type="button"
+                      disabled={
+                        saving || dateLocked || needsServerReload || agendaDay === tomorrowDate
+                      }
+                      onClick={() => setSelectedAppointmentDate(tomorrowDate)}
+                      className="text-[10px] font-semibold text-[#f3d8b6]/85 hover:text-[#f3d8b6] disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      Domani
+                    </button>
+                  </div>
+                  <input
+                    type="date"
+                    className="w-full rounded-lg bg-black/40 border border-white/10 px-2 py-2 text-xs text-white outline-none focus:border-[#f3d8b6]/40 focus:ring-1 focus:ring-[#f3d8b6]/25 [color-scheme:dark]"
+                    value={agendaDay}
+                    disabled={saving || dateLocked || needsServerReload}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (!/^\d{4}-\d{2}-\d{2}$/.test(next)) return;
+                      setSelectedAppointmentDate(next);
+                    }}
+                  />
                 </div>
-                <select
-                  className="w-full rounded-lg bg-black/40 border border-white/10 px-2 py-2 text-xs text-white outline-none focus:border-[#f3d8b6]/40 focus:ring-1 focus:ring-[#f3d8b6]/25"
-                  value={selectedStartTime}
-                  disabled={saving || formLocked || needsServerReload}
-                  onChange={(e) => {
-                    markStartTimeTouched();
-                    setSelectedStartTime(e.target.value);
-                  }}
-                >
-                  {hours.map((h) => (
-                    <option key={h} value={h}>
-                      {h}
-                    </option>
-                  ))}
-                </select>
+                <div className="space-y-1 min-w-0">
+                  <div className="text-[11px] font-medium text-white/45">
+                    Orario
+                  </div>
+                  <select
+                    className="w-full rounded-lg bg-black/40 border border-white/10 px-2 py-2 text-xs text-white outline-none focus:border-[#f3d8b6]/40 focus:ring-1 focus:ring-[#f3d8b6]/25"
+                    value={selectedStartTime}
+                    disabled={saving || formLocked || needsServerReload}
+                    onChange={(e) => {
+                      markStartTimeTouched();
+                      setSelectedStartTime(e.target.value);
+                    }}
+                  >
+                    {hours.map((h) => (
+                      <option key={h} value={h}>
+                        {h}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="space-y-1">

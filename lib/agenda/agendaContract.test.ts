@@ -277,6 +277,7 @@ describe("normalizeAgendaRows", () => {
     const [a] = normalizeAgendaRows([{ ...baseRow, customer: null }] as unknown[]);
     expect(a.customers.first_name).toBe("");
     expect(a.customers.last_name).toBe("");
+    expect(a.customers.phone).toBeNull();
   });
 
   it("customer embed array: usa primo elemento", () => {
@@ -289,7 +290,28 @@ describe("normalizeAgendaRows", () => {
         ],
       },
     ] as unknown[]);
-    expect(a.customers).toEqual({ first_name: "Uno", last_name: "A" });
+    expect(a.customers).toEqual({
+      first_name: "Uno",
+      last_name: "A",
+      phone: null,
+    });
+  });
+
+  it("customer phone: trim o null se assente", () => {
+    const [withPhone] = normalizeAgendaRows([
+      {
+        ...baseRow,
+        customer: { first_name: "A", last_name: "B", phone: " 333 " },
+      },
+    ] as unknown[]);
+    expect(withPhone.customers.phone).toBe("333");
+    const [noPhone] = normalizeAgendaRows([
+      {
+        ...baseRow,
+        customer: { first_name: "A", last_name: "B", phone: "" },
+      },
+    ] as unknown[]);
+    expect(noPhone.customers.phone).toBeNull();
   });
 
   it("services nullo: fallback servizio sicuro", () => {

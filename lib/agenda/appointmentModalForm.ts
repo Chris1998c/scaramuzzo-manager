@@ -93,3 +93,48 @@ export function numOr(v: unknown, fallback: number): number {
   const n = Number(v);
   return Number.isFinite(n) ? n : fallback;
 }
+
+/** Composizione servizi (ordine + staff) come in EditAppointmentModal seed. */
+export function buildServiceCompositionKey(
+  lines: Array<{ service_id?: unknown; staff_id?: unknown; start_time?: unknown }>,
+): string {
+  const sorted = [...lines].sort((a, b) =>
+    String(a.start_time ?? "").localeCompare(String(b.start_time ?? "")),
+  );
+  const ids: number[] = [];
+  const parts: string[] = [];
+  for (const l of sorted) {
+    const sid = Number(l.service_id);
+    if (!Number.isFinite(sid) || sid <= 0) continue;
+    if (ids.includes(sid)) continue;
+    ids.push(sid);
+    const staff = l.staff_id == null || l.staff_id === "" ? "null" : String(l.staff_id);
+    parts.push(`${sid}:${staff}`);
+  }
+  return parts.join("|");
+}
+
+export function buildSelectedServiceCompositionKey(
+  serviceIds: number[],
+  assignments: Record<number, string | null | undefined>,
+): string {
+  return serviceIds
+    .map((sid) => {
+      const raw = assignments[sid];
+      const staff = raw == null || raw === "" ? "null" : String(raw);
+      return `${sid}:${staff}`;
+    })
+    .join("|");
+}
+
+/** true se la composizione UI coincide con le righe server (stesso ordine/staff). */
+export function isServiceCompositionUnchanged(
+  lines: Array<{ service_id?: unknown; staff_id?: unknown; start_time?: unknown }>,
+  serviceIds: number[],
+  assignments: Record<number, string | null | undefined>,
+): boolean {
+  return (
+    buildServiceCompositionKey(lines) ===
+    buildSelectedServiceCompositionKey(serviceIds, assignments)
+  );
+}

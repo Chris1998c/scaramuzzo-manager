@@ -329,13 +329,27 @@ function AgendaGridInner({ currentDate, highlightAppointmentId, onHighlightHandl
  [patchAppointmentLineLocal],
  );
 
- const reconcileEditedAppointment = useCallback(() => {
+ const reconcileEditedAppointment = useCallback(
+ (result?: { date?: string }) => {
+ const dest = String(result?.date ?? "").trim();
+ if (/^\d{4}-\d{2}-\d{2}$/.test(dest) && dest !== currentDate) {
+ navigateAgendaDate(dest);
+ return;
+ }
  if (editingAppointment?.id == null) {
  refreshAppointmentsSilent();
  return;
  }
  void reloadAppointmentById(Number(editingAppointment.id));
- }, [editingAppointment?.id, reloadAppointmentById, refreshAppointmentsSilent]);
+ },
+ [
+ currentDate,
+ editingAppointment?.id,
+ navigateAgendaDate,
+ reloadAppointmentById,
+ refreshAppointmentsSilent,
+ ],
+ );
 
  const openEditAppointment = useCallback((app: AgendaAppointment) => {
  setEditingAppointment(app);

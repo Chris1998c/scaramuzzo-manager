@@ -19,7 +19,10 @@ import {
   isStaffSlotConflictOrDbError,
   STAFF_SLOT_CONFLICT_MESSAGE,
 } from "@/lib/agenda/assertStaffSlotFree";
-import { canModifyAppointmentHeader } from "@/lib/agenda/appointmentLifecycle";
+import {
+  canModifyAppointmentHeader,
+  normalizeAgendaStatus,
+} from "@/lib/agenda/appointmentLifecycle";
 import {
   patchAppointmentServiceLinesAtomic,
   type AppointmentHeaderAtomicPatch,
@@ -200,6 +203,20 @@ export async function PATCH(
       });
       if (!headerGuard.allowed) {
         return NextResponse.json({ error: headerGuard.error }, { status: 409 });
+      }
+    }
+
+    if (timeChanged) {
+      const oldDay = isoDateFromAgendaStartTime(toNoZ(oldStart));
+      const newDay = isoDateFromAgendaStartTime(toNoZ(newStart));
+      if (oldDay && newDay && oldDay !== newDay) {
+        const st = normalizeAgendaStatus((appt as { status?: unknown }).status);
+        if (st === "in_sala") {
+          return NextResponse.json(
+            { error: "Appuntamento in sala: spostamento data non consentito" },
+            { status: 409 },
+          );
+        }
       }
     }
 
