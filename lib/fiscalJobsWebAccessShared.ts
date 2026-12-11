@@ -5,11 +5,12 @@ export type RoleNameForFiscalJobs =
   | "cliente";
 
 /**
- * Accesso dashboard job fiscali (client + server).
- * Coordinator e magazzino: tutti i saloni; reception: solo salone operativo (filtro server).
+ * Accesso pagine tecniche Job fiscali / Bridge (menu + URL).
+ * Solo coordinator e magazzino. Reception opera da Cassa (stampa / Emetti / Riprova),
+ * senza dashboard job.
  */
 export function canAccessFiscalJobsWeb(role: RoleNameForFiscalJobs): boolean {
-  return role === "coordinator" || role === "reception" || role === "magazzino";
+  return role === "coordinator" || role === "magazzino";
 }
 
 /** Azioni operative job fiscali: coordinator e magazzino. */

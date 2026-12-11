@@ -6,8 +6,14 @@ import {
 } from "@/lib/bridge/bridgeWebAccess";
 
 describe("bridgeWebAccess", () => {
-  it("cliente non vede dashboard", () => {
+  it("cliente e reception non vedono dashboard Bridge", () => {
     expect(canViewBridgeDashboard("cliente")).toBe(false);
+    expect(canViewBridgeDashboard("reception")).toBe(false);
+  });
+
+  it("coordinator e magazzino vedono dashboard Bridge", () => {
+    expect(canViewBridgeDashboard("coordinator")).toBe(true);
+    expect(canViewBridgeDashboard("magazzino")).toBe(true);
   });
 
   it("coordinator vede tutti i saloni senza query", () => {

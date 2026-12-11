@@ -7,19 +7,13 @@ export { canAccessFiscalJobsWeb };
 
 /**
  * null = nessun filtro salone (coordinator, magazzino).
- * [] = nessun dato (reception senza salone operativo).
- * [id] = reception: solo staffSalonId.
+ * [] = nessun dato (ruoli senza accesso pagine job, es. reception).
  */
 export function salonIdsForFiscalJobsFilter(
   access: Awaited<ReturnType<typeof getUserAccess>>,
 ): number[] | null {
   if (access.role === "coordinator" || access.role === "magazzino") {
     return null;
-  }
-  if (access.role === "reception") {
-    const sid = access.staffSalonId;
-    if (sid != null && Number.isFinite(sid) && sid > 0) return [sid];
-    return [];
   }
   return [];
 }

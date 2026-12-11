@@ -2,8 +2,9 @@ import type { RoleName } from "@/lib/getUserAccess";
 
 import { BRIDGE_SALON_IDS } from "@/lib/bridge/bridgeConstants";
 
+/** Dashboard Bridge stampa (pagina tecnica): coordinator e magazzino. Non reception. */
 export function canViewBridgeDashboard(role: RoleName): boolean {
-  return role === "coordinator" || role === "magazzino" || role === "reception";
+  return role === "coordinator" || role === "magazzino";
 }
 
 /** Genera/revoca token e crea installation — solo coordinator. */
