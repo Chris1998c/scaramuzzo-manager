@@ -23,7 +23,6 @@ import type { StaffSettingsRow } from "@/lib/staffSettings";
 import { STAFF_ROLE_LABELS } from "@/lib/staffSettings";
 import { salonLabel } from "@/lib/constants";
 import type { SalonSettingsRow } from "@/lib/salonsSettings";
-import type { FiscalSettingsSnapshot } from "@/lib/fiscalSettingsTypes";
 import type { CustomersDomainSnapshot } from "@/lib/customersDomainTypes";
 import ServiceModal from "@/components/settings/ServiceModal";
 import ProductModal from "@/components/settings/ProductModal";
@@ -34,6 +33,12 @@ import ClientiImpostazioniPanel from "@/components/settings/ClientiImpostazioniP
 import CanaliWhatsAppPanel from "@/components/settings/CanaliWhatsAppPanel";
 import CalendarioOperativoPanel from "@/components/settings/CalendarioOperativoPanel";
 import { sczBtnSuccess } from "@/components/ui/PageHeader";
+import {
+  loadCustomersSettingsTabAction,
+  loadProductsSettingsTabAction,
+  loadSalonsSettingsTabAction,
+  loadStaffSettingsTabAction,
+} from "@/app/dashboard/impostazioni/settingsTabDataActions";
 
 type SectionKey =
   | "servizi"
@@ -123,8 +128,6 @@ type SalonOption = { id: number; name: string };
 
 type Props = {
   initialServices: ServiceSettingsRow[];
-  initialProducts: ProductSettingsRow[];
-  initialStaff: StaffSettingsRow[];
   initialSalonId: number | null;
   initialSalonLabel: string | null;
   categories: CategoryOption[];
@@ -132,16 +135,11 @@ type Props = {
   canManageProducts: boolean;
   canManageStaff: boolean;
   canManageOperationalCalendar: boolean;
-  initialSalons: SalonSettingsRow[];
-  initialFiscalSnapshot: FiscalSettingsSnapshot | null;
   canUseSessionPrinter: boolean;
-  initialCustomersDomainSnapshot: CustomersDomainSnapshot;
 };
 
 export default function ImpostazioniShell({
   initialServices,
-  initialProducts,
-  initialStaff,
   initialSalonId,
   initialSalonLabel,
   categories,
@@ -149,10 +147,7 @@ export default function ImpostazioniShell({
   canManageProducts,
   canManageStaff,
   canManageOperationalCalendar,
-  initialSalons,
-  initialFiscalSnapshot,
   canUseSessionPrinter,
-  initialCustomersDomainSnapshot,
 }: Props) {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
@@ -170,8 +165,20 @@ export default function ImpostazioniShell({
   }, [isReady, canChooseSalon, activeSalonId, router]);
 
   const [serviceRows, setServiceRows] = useState<ServiceSettingsRow[]>(initialServices);
-  const [productRows, setProductRows] = useState<ProductSettingsRow[]>(initialProducts);
-  const [staffRows, setStaffRows] = useState<StaffSettingsRow[]>(initialStaff);
+  const [productRows, setProductRows] = useState<ProductSettingsRow[]>([]);
+  const [productsLoaded, setProductsLoaded] = useState(false);
+  const [productsLoading, setProductsLoading] = useState(false);
+  const [staffRows, setStaffRows] = useState<StaffSettingsRow[]>([]);
+  const [staffLoaded, setStaffLoaded] = useState(false);
+  const [staffLoading, setStaffLoading] = useState(false);
+  const [salonRows, setSalonRows] = useState<SalonSettingsRow[]>([]);
+  const [salonsLoaded, setSalonsLoaded] = useState(false);
+  const [salonsLoading, setSalonsLoading] = useState(false);
+  const [customersSnapshot, setCustomersSnapshot] = useState<CustomersDomainSnapshot | null>(
+    null,
+  );
+  const [customersLoaded, setCustomersLoaded] = useState(false);
+  const [customersLoading, setCustomersLoading] = useState(false);
 
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
   const [serviceModalMode, setServiceModalMode] = useState<"create" | "edit">("create");
@@ -190,12 +197,64 @@ export default function ImpostazioniShell({
   }, [initialServices]);
 
   useEffect(() => {
-    setProductRows(initialProducts);
-  }, [initialProducts]);
+    if (section !== "prodotti" || productsLoaded) return;
+    let cancelled = false;
+    setProductsLoading(true);
+    void loadProductsSettingsTabAction().then((res) => {
+      if (cancelled) return;
+      if (res.ok) setProductRows(res.data);
+      setProductsLoaded(true);
+      setProductsLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, productsLoaded]);
 
   useEffect(() => {
-    setStaffRows(initialStaff);
-  }, [initialStaff]);
+    if (section !== "collaboratori" || staffLoaded) return;
+    let cancelled = false;
+    setStaffLoading(true);
+    void loadStaffSettingsTabAction().then((res) => {
+      if (cancelled) return;
+      if (res.ok) setStaffRows(res.data);
+      setStaffLoaded(true);
+      setStaffLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, staffLoaded]);
+
+  useEffect(() => {
+    if (section !== "saloni" || salonsLoaded) return;
+    let cancelled = false;
+    setSalonsLoading(true);
+    void loadSalonsSettingsTabAction().then((res) => {
+      if (cancelled) return;
+      if (res.ok) setSalonRows(res.data);
+      setSalonsLoaded(true);
+      setSalonsLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, salonsLoaded]);
+
+  useEffect(() => {
+    if (section !== "clienti" || customersLoaded) return;
+    let cancelled = false;
+    setCustomersLoading(true);
+    void loadCustomersSettingsTabAction().then((res) => {
+      if (cancelled) return;
+      if (res.ok) setCustomersSnapshot(res.data);
+      setCustomersLoaded(true);
+      setCustomersLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, customersLoaded]);
 
   useEffect(() => {
     if (!isReady) return;
@@ -287,6 +346,11 @@ export default function ImpostazioniShell({
   }
 
   function handleSaved() {
+    if (section === "prodotti") {
+      setProductsLoaded(false);
+    } else if (section === "collaboratori") {
+      setStaffLoaded(false);
+    }
     router.refresh();
   }
 
@@ -331,13 +395,20 @@ export default function ImpostazioniShell({
             onEdit={openServiceEdit}
           />
  ) : section === "prodotti" ? (
+ productsLoading && !productsLoaded ? (
+ <TabLoading label="Caricamento prodotti…" />
+ ) : (
  <ProdottiPanel
  rows={productRows}
  canManageProducts={canManageProducts}
  onCreate={openProductCreate}
  onEdit={openProductEdit}
  />
+ )
  ) : section === "collaboratori" ? (
+ staffLoading && !staffLoaded ? (
+ <TabLoading label="Caricamento collaboratori…" />
+ ) : (
  <CollaboratoriPanel
  rows={staffRows}
  allowedSalons={allowedSalons}
@@ -345,6 +416,7 @@ export default function ImpostazioniShell({
  onCreate={openStaffCreate}
  onEdit={openStaffEdit}
  />
+ )
  ) : section === "calendario" ? (
  <CalendarioOperativoPanel
  salonId={effectiveSalonId}
@@ -354,7 +426,13 @@ export default function ImpostazioniShell({
  canManage={canManageOperationalCalendar}
  />
  ) : section === "clienti" ? (
- <ClientiImpostazioniPanel snapshot={initialCustomersDomainSnapshot} />
+ customersLoading && !customersLoaded ? (
+ <TabLoading label="Caricamento clienti…" />
+ ) : customersSnapshot ? (
+ <ClientiImpostazioniPanel snapshot={customersSnapshot} />
+ ) : (
+ <TabLoading label="Dati clienti non disponibili" />
+ )
  ) : section === "canali" ? (
  <CanaliWhatsAppPanel
  salonId={effectiveSalonId}
@@ -365,14 +443,18 @@ export default function ImpostazioniShell({
  ) : section === "fiscale" ? (
  <FiscaleStampantePanel
  initialSalonId={initialSalonId}
- initialSnapshot={initialFiscalSnapshot}
+ initialSnapshot={null}
  canUseSessionPrinter={canUseSessionPrinter}
  />
  ) : section === "aspetto" ? (
  <AspettoPanel />
  ) : section === "saloni" ? (
-          <SaloniPanel rows={initialSalons} />
-        ) : (
+ salonsLoading && !salonsLoaded ? (
+ <TabLoading label="Caricamento saloni…" />
+ ) : (
+ <SaloniPanel rows={salonRows} />
+ )
+ ) : (
           <div className="rounded-2xl border border-dashed border-white/15 bg-black/20 px-6 py-12 text-center">
             <p className="text-lg font-bold text-[#f3d8b6]">Sezione non disponibile</p>
             <p className="mt-2 text-sm text-[#c9b299] max-w-md mx-auto leading-relaxed">
@@ -409,6 +491,14 @@ export default function ImpostazioniShell({
         onClose={() => setStaffModalOpen(false)}
         onSaved={handleSaved}
       />
+    </div>
+  );
+}
+
+function TabLoading({ label }: { label: string }) {
+  return (
+    <div className="rounded-2xl border border-white/10 bg-black/20 px-6 py-10 text-sm font-medium text-[#f3d8b6]/80 animate-pulse">
+      {label}
     </div>
   );
 }
