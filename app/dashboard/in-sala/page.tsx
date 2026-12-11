@@ -13,6 +13,8 @@ import { LogOut } from "lucide-react";
 import { ConfirmActionDialog } from "@/components/ui/ConfirmActionDialog";
 import { sczBtnGhost, sczBtnSuccess } from "@/components/ui/PageHeader";
 import { formatRomeTimeHHmm } from "@/lib/datetime/formatRomeInstant";
+import { nowRomeLocalDate } from "@/lib/agenda/agendaContract";
+import { warmAgendaDayAppointmentsSession } from "@/lib/agenda/agendaAppointmentsSessionCache";
 
 type CashStatus = {
   ok: boolean;
@@ -322,6 +324,15 @@ export default function InSalaPage() {
     void refreshAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isReady, activeSalonId]);
+
+  // In sala → Agenda: precache JS route + appuntamenti del giorno (griglia subito utilizzabile).
+  useEffect(() => {
+    if (!isReady || activeSalonId == null) return;
+    router.prefetch("/dashboard/agenda");
+    const d = nowRomeLocalDate();
+    const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    void warmAgendaDayAppointmentsSession(supabase, Number(activeSalonId), ymd);
+  }, [isReady, activeSalonId, router, supabase]);
 
   useVisibilityPolling({
     enabled: isReady && activeSalonId != null,

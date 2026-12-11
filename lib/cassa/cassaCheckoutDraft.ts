@@ -400,11 +400,14 @@ export type CassaDraftConfirmationReason =
 /**
  * Unisce bozza Cassa con i servizi attuali dell'appuntamento.
  * - conserva edits reception (prezzo/staff/qty) e prodotti/sconti della bozza
- * - aggiunge servizi Agenda assenti dalla bozza (es. Colore aggiunto in Agenda)
+ * - aggiunge solo servizi Agenda *nuovi* rispetto allo snapshot (assenti da
+ *   `agendaLinkedServiceIds`); se la reception ha tolto in Cassa un servizio
+ *   ancora presente in Agenda, non lo reinserisce né lo addebita
  * - con snapshot: servizi solo-Cassa restano nel totale (`cassaExtraServices`);
  *   servizi linkati ad Agenda e poi tolti restano fuori totale fino a conferma
  * - senza snapshot (bozze legacy): non si distingue aggiunta Cassa vs rimozione Agenda →
- *   la riga è conservata ma fuori totale finché la reception non conferma
+ *   la riga è conservata ma fuori totale finché la reception non conferma;
+ *   i servizi Agenda assenti dalla bozza vengono ancora importati (comportamento legacy)
  */
 export function mergeCassaDraftWithAppointmentServices(args: {
   draftItems: CassaDraftLine[];
@@ -447,6 +450,11 @@ export function mergeCassaDraftWithAppointmentServices(args: {
     const fromDraft = q.shift();
     if (fromDraft) {
       mergedServices.push(fromDraft);
+      continue;
+    }
+    // Snapshot noto + servizio già visto in Agenda ma tolto dalla bozza →
+    // rimozione volontaria in Cassa: non reinserire / non addebitare.
+    if (linkedSet?.has(sid)) {
       continue;
     }
     addedServiceIds.push(sid);

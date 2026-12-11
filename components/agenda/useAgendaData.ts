@@ -28,6 +28,10 @@ import {
   clampRangeStartToBaseline,
   fetchOperationalBaselineTs,
 } from "@/lib/ops/operationalBaselineClient";
+import {
+  readAgendaAppointmentsSession,
+  writeAgendaAppointmentsSession,
+} from "@/lib/agenda/agendaAppointmentsSessionCache";
 import { generateWeekDaysFromDate } from "./utils";
 
 type ViewMode = "day" | "week";
@@ -50,8 +54,14 @@ export function useAgendaData({
   view,
 }: UseAgendaDataArgs) {
   const [staff, setStaff] = useState<{ id: number; name: string; is_virtual?: boolean }[]>([]);
-  const [appointments, setAppointments] = useState<AgendaAppointment[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [appointments, setAppointments] = useState<AgendaAppointment[]>(() => {
+    if (activeSalonId == null) return [];
+    return readAgendaAppointmentsSession(activeSalonId, currentDate, view) ?? [];
+  });
+  const [loading, setLoading] = useState(() => {
+    if (activeSalonId == null) return true;
+    return readAgendaAppointmentsSession(activeSalonId, currentDate, view) == null;
+  });
   const [staffScheduleByStaffId, setStaffScheduleByStaffId] = useState<StaffScheduleBySalon>(
     () => new Map(),
   );
@@ -90,8 +100,16 @@ export function useAgendaData({
   const loadAppointments = useCallback(
     async (salonId: number, options?: { silent?: boolean }) => {
       if (!currentDate) return;
-      const silent = options?.silent === true;
-      if (!silent) setLoading(true);
+      let silent = options?.silent === true;
+      const cached = readAgendaAppointmentsSession(salonId, currentDate, view);
+      if (cached && !silent) {
+        setAppointments(cached);
+        setLoading(false);
+        // Rinfresco in background senza bloccare la griglia già utilizzabile.
+        silent = true;
+      } else if (!silent) {
+        setLoading(true);
+      }
       const loadGen = ++appointmentsLoadGenRef.current;
 
       let startRange: string;
@@ -117,6 +135,7 @@ export function useAgendaData({
           return;
         }
         setAppointments([]);
+        writeAgendaAppointmentsSession(salonId, currentDate, view, []);
         if (!silent) setLoading(false);
         return;
       }
@@ -140,13 +159,15 @@ export function useAgendaData({
 
       if (error) {
         console.error("Errore appuntamenti:", error.message || error.code || error);
-        setAppointments([]);
+        if (!cached) setAppointments([]);
         if (!silent) setLoading(false);
         else console.warn("[agenda] refresh appuntamenti:", error.message);
         return;
       }
 
-      setAppointments(normalizeAgendaRows((raw ?? []) as unknown[]));
+      const next = normalizeAgendaRows((raw ?? []) as unknown[]);
+      setAppointments(next);
+      writeAgendaAppointmentsSession(salonId, currentDate, view, next);
       if (!silent) setLoading(false);
     },
     [currentDate, view, supabase, weekDays],
