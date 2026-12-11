@@ -1217,6 +1217,191 @@ useEffect(() => {
 
   const salonName = cassa?.salon?.name ?? null;
 
+  const serviceRows = items
+    .map((it, idx) => ({ it, idx }))
+    .filter((r) => r.it.kind === "service");
+  const productRows = items
+    .map((it, idx) => ({ it, idx }))
+    .filter((r) => r.it.kind === "product");
+  const addableProductsCount = products.filter((p) => canAddCashProduct(p)).length;
+
+  const sectionShell =
+    "rounded-lg border border-[#6b4428]/55 bg-transparent overflow-hidden";
+  const sectionHead =
+    "flex items-end justify-between gap-3 px-3.5 pt-3 pb-2 border-b border-[#6b4428]/35";
+  const rowDivider = "divide-y divide-[#6b4428]/28";
+  const lineField =
+    "h-8 rounded-md border border-white/10 bg-black/25 px-2 text-sm font-semibold text-white tabular-nums focus:border-white/30 outline-none";
+  const addSelect =
+    "w-full cursor-pointer appearance-none rounded bg-transparent py-1 text-sm font-semibold text-white/85 hover:text-white outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40 [&_option]:bg-[#1A0F0A] [&_option]:text-white";
+
+  function renderDraftStatus(className: string) {
+    if (hasLinkedSale || draftSaveStatus === "idle") return null;
+    return (
+      <div className={`${className} flex flex-wrap items-center gap-2`} role="status" aria-live="polite">
+        <p
+          className={`text-[10px] font-medium ${
+            draftSaveStatus === "saving"
+              ? "text-white/45"
+              : draftSaveStatus === "saved"
+                ? "text-emerald-300/80"
+                : draftSaveStatus === "conflict"
+                  ? "text-amber-200/90"
+                  : "text-red-300/90"
+          }`}
+        >
+          {draftSaveStatus === "saving"
+            ? "Bozza in salvataggio…"
+            : draftSaveStatus === "saved"
+              ? "Bozza salvata"
+              : draftSaveStatus === "conflict"
+                ? "Bozza aggiornata da un’altra postazione"
+                : "Conto ancora da salvare"}
+        </p>
+        {draftSaveStatus === "error" && (
+          <button
+            type="button"
+            className="text-[10px] font-semibold text-[#f3d8b6] underline underline-offset-2"
+            onClick={() => {
+              void persistCheckoutDraftNow();
+            }}
+          >
+            Riprova salvataggio
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  function renderLineWarnings(it: CashItem) {
+    const catalogProduct =
+      it.kind === "product" ? productById.get(it.id) : undefined;
+    const warnStock =
+      catalogProduct != null &&
+      productQtyInCart(items, it.id) > catalogProduct.stockQty;
+    const stockStatus =
+      catalogProduct != null
+        ? cashProductStockStatus(catalogProduct.stockQty)
+        : null;
+    const warnZero = it.unitPrice === 0;
+    if (!warnZero && !warnStock && !stockStatus) return null;
+    return (
+      <span className="flex flex-wrap items-center gap-1.5 text-[10px]">
+        {stockStatus && (
+          <span className="text-white/45">{cashProductStockLabel(stockStatus)}</span>
+        )}
+        {warnStock && <span className="text-red-300">Giacenza insufficiente</span>}
+        {warnZero && <span className="text-amber-300">Prezzo 0</span>}
+      </span>
+    );
+  }
+
+  function renderDesktopLine(it: CashItem, idx: number) {
+    const lineTotal = lineGross(it);
+    return (
+      <li key={`${it.kind}-${it.id}-${idx}`} className="py-3.5">
+        <div className="flex items-start gap-3">
+          {it.kind === "service" ? (
+            <span
+              className="mt-2 h-2 w-2 shrink-0 rounded-full"
+              style={{ backgroundColor: it.accentHex ?? "rgba(255,255,255,0.3)" }}
+              aria-hidden
+            />
+          ) : null}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline justify-between gap-3">
+              <p className="truncate text-[15px] font-medium text-white/90">
+                {it.name}
+              </p>
+              <p className="shrink-0 text-[15px] font-semibold tabular-nums text-white">
+                € {lineTotal.toFixed(2)}
+              </p>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {it.kind === "service" ? (
+                <select
+                  aria-label={`Collaboratore per ${it.name}`}
+                  value={it.staffId ?? ""}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    updateItem(idx, {
+                      staffId: v === "" ? null : Number(v),
+                    });
+                  }}
+                  className={`${lineField} max-w-[11rem] font-medium`}
+                >
+                  <option value="">Collaboratore —</option>
+                  {staffOptions.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              <label className="flex items-center gap-1 text-xs text-white/40">
+                Qtà
+                <input
+                  type="number"
+                  min={1}
+                  value={it.qty}
+                  onChange={(e) =>
+                    updateItem(idx, {
+                      qty: Math.max(1, Number(e.target.value) || 1),
+                    })
+                  }
+                  className={`${lineField} w-14 text-center`}
+                />
+              </label>
+              <label className="flex items-center gap-1 text-xs text-white/40">
+                €
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={String(it.unitPrice)}
+                  onChange={(e) => {
+                    const parsed = parseMoneyInput(e.target.value);
+                    if (parsed == null) return;
+                    updateItem(idx, {
+                      unitPrice: Math.max(0, round2(parsed)),
+                    });
+                  }}
+                  className={`${lineField} w-20 text-center`}
+                />
+              </label>
+              {it.listPrice > 0 &&
+                Math.abs(it.listPrice - it.unitPrice) > 0.001 && (
+                  <span className="text-[10px] text-white/35">
+                    list. {it.listPrice.toFixed(2)}
+                  </span>
+                )}
+              {renderLineWarnings(it)}
+              <div className="ml-auto flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => duplicateItem(idx)}
+                  className="w-8 h-8 flex items-center justify-center rounded-md text-white/45 hover:bg-white/[0.06] hover:text-white transition"
+                  title="Duplica riga"
+                  aria-label={`Duplica ${it.name}`}
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeItem(idx)}
+                  className="w-8 h-8 flex items-center justify-center rounded-md text-red-300/70 hover:bg-red-500/15 hover:text-red-300 transition"
+                  title="Elimina"
+                  aria-label={`Elimina ${it.name}`}
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </li>
+    );
+  }
+
   return (
     <div className="min-h-screen px-3 py-4 md:px-5 md:py-5 pb-28 sm:pb-10 text-white max-w-6xl mx-auto space-y-3 animate-in fade-in duration-500">
       {isNotInSala && (
@@ -1243,7 +1428,7 @@ useEffect(() => {
       )}
 
       {/* Contesto + totale (titolo già nel chrome Header). */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div className="lg:hidden flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0 space-y-1">
           <Link
             href="/dashboard/in-sala"
@@ -1286,6 +1471,52 @@ useEffect(() => {
         </div>
       </div>
 
+      <div className="hidden lg:flex flex-wrap items-baseline justify-between gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <Link
+            href="/dashboard/in-sala"
+            className="text-xs text-white/40 hover:text-[#f3d8b6] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3d8b6]/50 rounded"
+          >
+            ← In sala
+          </Link>
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <h1 className="truncate text-xl font-semibold tracking-tight text-white">
+              {customerLabel}
+            </h1>
+            {appointment?.customer_id ? (
+              <button
+                type="button"
+                onClick={() => setHistoryOpen((v) => !v)}
+                aria-expanded={historyOpen}
+                className="shrink-0 h-8 px-2.5 rounded-lg border border-white/15 bg-white/[0.04] text-xs font-semibold text-white/80 hover:bg-white/[0.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40"
+              >
+                Storico cliente
+              </button>
+            ) : null}
+          </div>
+          <p className="text-sm text-white/45 truncate">
+            {salonName ?? `Salone #${appointment?.salon_id}`}
+            {cassaLoading
+              ? " · verifica cassa…"
+              : cassa?.is_open
+                ? " · cassa aperta"
+                : " · cassa chiusa"}
+          </p>
+          {loadPerfMs.linesReady != null && (
+            <p className="text-[10px] text-white/30 tabular-nums">
+              Righe {loadPerfMs.linesReady}ms
+              {loadPerfMs.catalogsReady != null
+                ? ` · cataloghi ${loadPerfMs.catalogsReady}ms`
+                : ""}
+            </p>
+          )}
+        </div>
+        <p className="text-sm tabular-nums text-white/40">
+          {items.length} {items.length === 1 ? "voce" : "voci"} · subtotale €{" "}
+          {subtotal.toFixed(2)}
+        </p>
+      </div>
+
       {historyOpen && appointment?.customer_id ? (
         <ClientTimelinePanel
           customerId={String(appointment.customer_id)}
@@ -1322,9 +1553,16 @@ useEffect(() => {
             <span className="text-sm text-red-400/90">{cassa.error}</span>
           ) : (
             <span className="text-sm text-white/45">
-              {cassa?.is_open
-                ? "Puoi chiudere lo scontrino in fondo"
-                : "Apri la cassa per abilitare la chiusura"}
+              {cassa?.is_open ? (
+                <>
+                  <span className="lg:hidden">Puoi chiudere lo scontrino in fondo</span>
+                  <span className="hidden lg:inline">
+                    Puoi chiudere lo scontrino dal pannello a destra
+                  </span>
+                </>
+              ) : (
+                "Apri la cassa per abilitare la chiusura"
+              )}
             </span>
           )}
           {cassa?.is_open ? (
@@ -1395,6 +1633,8 @@ useEffect(() => {
 
       {hasLinkedSale && <FiscalDocumentCard saleId={linkedSaleId} />}
 
+      {/* Layout mobile / tablet (stacked) */}
+      <div className="lg:hidden space-y-3">
       {/* AGGIUNGI SERVIZI / PRODOTTI */}
       <div className="overflow-hidden rounded-2xl border border-white/10 bg-scz-dark">
         <div className="border-b border-white/10 bg-black/20 px-6 py-4">
@@ -1472,40 +1712,7 @@ useEffect(() => {
             <div className="mt-1 text-sm text-white/50">
               Servizi e prodotti in scontrino
             </div>
-            {!hasLinkedSale && draftSaveStatus !== "idle" && (
-              <div className="mt-1 flex flex-wrap items-center gap-2" role="status" aria-live="polite">
-                <p
-                  className={`text-[10px] font-medium ${
-                    draftSaveStatus === "saving"
-                      ? "text-white/45"
-                      : draftSaveStatus === "saved"
-                        ? "text-emerald-300/80"
-                        : draftSaveStatus === "conflict"
-                          ? "text-amber-200/90"
-                          : "text-red-300/90"
-                  }`}
-                >
-                  {draftSaveStatus === "saving"
-                    ? "Bozza in salvataggio…"
-                    : draftSaveStatus === "saved"
-                      ? "Bozza salvata"
-                      : draftSaveStatus === "conflict"
-                        ? "Bozza aggiornata da un’altra postazione"
-                        : "Conto ancora da salvare"}
-                </p>
-                {draftSaveStatus === "error" && (
-                  <button
-                    type="button"
-                    className="text-[10px] font-semibold text-[#f3d8b6] underline underline-offset-2"
-                    onClick={() => {
-                      void persistCheckoutDraftNow();
-                    }}
-                  >
-                    Riprova salvataggio
-                  </button>
-                )}
-              </div>
-            )}
+            {renderDraftStatus("mt-1")}
           </div>
           <div className="flex items-center gap-4 text-sm">
             <span className="rounded-full bg-[#f3d8b6]/10 border border-[#f3d8b6]/20 px-3 py-1.5 font-bold text-[#f3d8b6]">
@@ -1930,6 +2137,303 @@ useEffect(() => {
               </p>
             )}
           </div>
+        </div>
+      </div>
+      </div>
+
+      {/* Layout desktop: righe a sinistra, pannello pagamento sticky a destra */}
+      <div className="hidden lg:block">
+        <div className="grid grid-cols-[minmax(0,1fr)_340px] items-start gap-8">
+          <div className="min-w-0 space-y-5">
+            <section className={sectionShell} aria-label="Servizi">
+              <div className={sectionHead}>
+                <h2 className="text-sm font-medium text-white/55">Servizi</h2>
+                <span className="text-xs text-white/35">
+                  {serviceRows.length} {serviceRows.length === 1 ? "riga" : "righe"}
+                </span>
+              </div>
+              {serviceRows.length === 0 ? (
+                <p className="px-3.5 py-5 text-sm text-white/35">
+                  Nessun servizio nel conto
+                </p>
+              ) : (
+                <ul className={`${rowDivider} px-3.5`}>
+                  {serviceRows.map(({ it, idx }) => renderDesktopLine(it, idx))}
+                </ul>
+              )}
+              <div className="border-t border-[#6b4428]/35 px-3.5 py-2.5">
+                <select
+                  aria-label="Aggiungi servizio"
+                  className={addSelect}
+                  onChange={(e) => {
+                    const s = services.find((x) => x.id === Number(e.target.value));
+                    if (s) addItem("service", s);
+                    e.target.value = "";
+                  }}
+                >
+                  <option value="">+ Aggiungi servizio</option>
+                  {services.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} — €{s.price}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </section>
+
+            <section className={sectionShell} aria-label="Prodotti">
+              <div className={sectionHead}>
+                <h2 className="text-sm font-medium text-white/55">Prodotti</h2>
+                <span className="text-xs text-white/35">
+                  {productRows.length} {productRows.length === 1 ? "riga" : "righe"}
+                </span>
+              </div>
+              {productRows.length === 0 ? (
+                <p className="px-3.5 py-5 text-sm text-white/35">
+                  Nessun prodotto nel conto
+                </p>
+              ) : (
+                <ul className={`${rowDivider} px-3.5`}>
+                  {productRows.map(({ it, idx }) => renderDesktopLine(it, idx))}
+                </ul>
+              )}
+              <div className="border-t border-[#6b4428]/35 px-3.5 py-2.5 flex items-center gap-3">
+                <select
+                  aria-label="Aggiungi prodotto"
+                  className={`${addSelect} min-w-0 flex-1`}
+                  onChange={(e) => {
+                    const p = products.find((x) => x.id === Number(e.target.value));
+                    if (p) addItem("product", p);
+                    e.target.value = "";
+                  }}
+                >
+                  <option value="">+ Aggiungi prodotto</option>
+                  {products.map((p) => {
+                    const status = cashProductStockStatus(p.stockQty);
+                    const addable = canAddCashProduct(p);
+                    const qtyLabel =
+                      p.stockQty % 1 === 0
+                        ? String(Math.trunc(p.stockQty))
+                        : p.stockQty.toFixed(1);
+                    return (
+                      <option key={p.id} value={p.id} disabled={!addable}>
+                        {p.name} — €{p.price.toFixed(2)} · {cashProductStockLabel(status)} (
+                        {qtyLabel} pz)
+                      </option>
+                    );
+                  })}
+                </select>
+                <span className="shrink-0 text-[10px] text-white/40">
+                  {addableProductsCount} con giacenza in salone
+                </span>
+              </div>
+            </section>
+          </div>
+
+          <aside className="sticky top-20" aria-label="Riepilogo e pagamento">
+            <div className="space-y-5 rounded-xl border border-white/[0.08] bg-scz-dark p-5">
+              <div>
+                <p className="text-xs font-medium text-white/45">Totale</p>
+                <p className="mt-1 text-4xl font-semibold tracking-tight tabular-nums text-white">
+                  € {total.toFixed(2)}
+                </p>
+                <p className="mt-1.5 text-sm tabular-nums text-white/40">
+                  Subtotale € {subtotal.toFixed(2)}
+                  {globalDisc > 0 ? ` · sconto € ${globalDisc.toFixed(2)}` : ""}
+                </p>
+              </div>
+
+              <div>
+                <div className="mb-1.5 text-xs text-white/50">Sconto cassa</div>
+                <div className="flex gap-2">
+                  <div className="w-[4.5rem]">
+                    <label
+                      htmlFor="cassa-sconto-pct-desktop"
+                      className="block text-[10px] text-white/35"
+                    >
+                      %
+                    </label>
+                    <input
+                      id="cassa-sconto-pct-desktop"
+                      type="text"
+                      inputMode="decimal"
+                      value={globalDiscountPct == null ? "" : String(globalDiscountPct)}
+                      onChange={(e) => {
+                        if (e.target.value.trim() === "") {
+                          setGlobalDiscountPct(null);
+                          return;
+                        }
+                        applyGlobalDiscountPct(e.target.value);
+                      }}
+                      className={`${sczField} mt-1 font-semibold tabular-nums`}
+                      placeholder="—"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <label
+                      htmlFor="cassa-sconto-desktop"
+                      className="block text-[10px] text-white/35"
+                    >
+                      €
+                    </label>
+                    <input
+                      id="cassa-sconto-desktop"
+                      type="text"
+                      inputMode="decimal"
+                      value={String(globalDisc)}
+                      onChange={(e) => {
+                        if (e.target.value.trim() === "") {
+                          globalDiscountPctRef.current = null;
+                          globalDiscountEurRef.current = 0;
+                          setGlobalDiscountPct(null);
+                          setGlobalDiscountEur(0);
+                          persistCheckoutDraftNow();
+                          return;
+                        }
+                        applyGlobalDiscountEur(e.target.value);
+                      }}
+                      className={`${sczField} mt-1 font-semibold tabular-nums`}
+                      placeholder="0,00"
+                    />
+                  </div>
+                </div>
+                {globalDiscountEur > subtotal ? (
+                  <p className="mt-1 text-xs text-amber-300/90">
+                    Limitato a € {globalDisc.toFixed(2)}
+                  </p>
+                ) : null}
+              </div>
+
+              <div>
+                <div className="mb-2 text-xs text-white/50">Metodo di pagamento</div>
+                <div
+                  className="grid grid-cols-2 gap-2"
+                  role="group"
+                  aria-label="Metodo di pagamento"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod("cash")}
+                    aria-pressed={paymentMethod === "cash"}
+                    className={`min-h-11 rounded-lg border px-3 py-2.5 text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40 ${
+                      paymentMethod === "cash"
+                        ? "border-white/35 bg-white/[0.08] text-white"
+                        : "border-white/10 bg-transparent text-white/55 hover:bg-white/[0.04]"
+                    }`}
+                  >
+                    Contanti
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod("card")}
+                    aria-pressed={paymentMethod === "card"}
+                    className={`min-h-11 rounded-lg border px-3 py-2.5 text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40 ${
+                      paymentMethod === "card"
+                        ? "border-white/35 bg-white/[0.08] text-white"
+                        : "border-white/10 bg-transparent text-white/55 hover:bg-white/[0.04]"
+                    }`}
+                  >
+                    Carta / POS
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-white/45">Stampante</span>
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded font-medium ${
+                    printerEnabled
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : "bg-amber-500/15 text-amber-200"
+                  }`}
+                >
+                  {printerEnabled ? "Attiva" : "Spenta"}
+                </span>
+                {cassa?.is_open ? (
+                  <label className="ml-auto flex cursor-pointer items-center gap-2 text-white/70">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 rounded border-white/20 bg-black/40"
+                      checked={printerEnabled}
+                      onChange={(e) => void setPrinterEnabledPersist(e.target.checked)}
+                    />
+                    Stampa
+                  </label>
+                ) : (
+                  <span className="ml-auto text-white/40">
+                    Si conferma all’apertura cassa
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={!canClose}
+                  onClick={handleClose}
+                  className={`w-full min-h-14 rounded-lg text-base font-semibold transition flex items-center justify-center gap-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3d8b6] ${
+                    !canClose
+                      ? "bg-black/20 text-white/35 cursor-not-allowed border border-white/10"
+                      : sczBtnPrimary.replace("px-3.5 py-2", "px-4 py-3.5 w-full")
+                  }`}
+                  title={
+                    closeBlockReason ??
+                    (cassa?.is_open
+                      ? items.length
+                        ? ""
+                        : "Aggiungi almeno una riga"
+                      : "Apri la cassa prima di procedere")
+                  }
+                >
+                  {closing ? (
+                    <>
+                      <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24" aria-hidden>
+                        <circle
+                          className="opacity-25"
+                          cx="12"
+                          cy="12"
+                          r="10"
+                          stroke="currentColor"
+                          strokeWidth="4"
+                          fill="none"
+                        />
+                        <path
+                          className="opacity-75"
+                          fill="currentColor"
+                          d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                        />
+                      </svg>
+                      Registrazione…
+                    </>
+                  ) : cassa?.is_open ? (
+                    printerEnabled ? (
+                      "Conferma · con stampa"
+                    ) : (
+                      "Conferma"
+                    )
+                  ) : (
+                    "Apri cassa per confermare"
+                  )}
+                </button>
+                {!canClose ? (
+                  <p className="text-xs text-amber-200/90" role="status">
+                    {closeBlockReason ??
+                      (!cassa?.is_open
+                        ? "Apri la cassa dalla barra sopra, poi conferma qui."
+                        : items.length === 0
+                          ? "Aggiungi almeno una riga al conto."
+                          : null)}
+                  </p>
+                ) : (
+                  <p className="text-center text-xs text-white/35 tabular-nums">
+                    {paymentMethod === "cash" ? "Contanti" : "Carta / POS"} · €{" "}
+                    {total.toFixed(2)}
+                  </p>
+                )}
+                {renderDraftStatus("justify-center pt-1")}
+              </div>
+            </div>
+          </aside>
         </div>
       </div>
 
