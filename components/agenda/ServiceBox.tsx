@@ -10,6 +10,12 @@ import { useAgendaSlotPx } from "./AgendaSlotPxContext";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   canSetAppointmentLifecycleStatus,
   canShowLifecycleActions,
   type AgendaLifecycleTarget,
@@ -36,6 +42,10 @@ import {
   type LineMutatePatch,
 } from "@/lib/agenda/appointmentLineSaveQueue";
 import { buildClienteSchedeTecnicheHref } from "@/lib/customers/clienteSchedaAppointmentContext";
+import {
+  setAgendaActionsMenuOpenId,
+  subscribeAgendaActionsMenu,
+} from "@/lib/agenda/agendaActionsMenuExclusive";
 
 /** Altezza minima card: ~1.35 slot o 56px — leggibilità senza blocchi enormi. */
 const CARD_MIN_HEIGHT_SLOTS = 1.35;
@@ -177,6 +187,7 @@ function ServiceBox({
 
   const [checkingIn, setCheckingIn] = useState(false);
   const [openActions, setOpenActions] = useState(false);
+  const actionsMenuId = `service-line-${line.id}`;
   const [lifecycleConfirm, setLifecycleConfirm] = useState<AgendaLifecycleTarget | null>(null);
   const [lifecycleSaving, setLifecycleSaving] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -190,6 +201,12 @@ function ServiceBox({
     x.set(0);
     y.set(0);
   }, [line.id, line.start_time, line.duration_minutes, line.staff_id, x, y]);
+
+  useEffect(() => {
+    return subscribeAgendaActionsMenu((openId) => {
+      if (openId !== actionsMenuId) setOpenActions(false);
+    });
+  }, [actionsMenuId]);
 
   useEffect(() => {
     const appointmentId = Number(appointment.id);
@@ -746,91 +763,99 @@ function ServiceBox({
  </div>
 
  {showAppointmentActions ? (
- <button
- type="button"
- aria-label="Azioni appuntamento"
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpenActions((v) => !v);
+          <DropdownMenu
+            open={openActions}
+            onOpenChange={(next) => {
+              setOpenActions(next);
+              setAgendaActionsMenuOpenId(next ? actionsMenuId : null);
             }}
-            className="absolute top-1 right-1 z-40 h-6 w-6 flex items-center justify-center rounded-md bg-black/50 border border-white/10 text-white/75 hover:text-[#f3d8b6] transition-colors text-sm leading-none"
+            modal={false}
           >
-            ⋮
-          </button>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label="Azioni appuntamento"
+                data-agenda-actions-trigger={actionsMenuId}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute top-1 right-1 z-40 h-6 w-6 flex items-center justify-center rounded-md bg-black/50 border border-white/10 text-white/75 hover:text-[#f3d8b6] transition-colors text-sm leading-none"
+              >
+                ⋮
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              side="bottom"
+              align="end"
+              sideOffset={4}
+              collisionPadding={10}
+              className="w-52"
+              onCloseAutoFocus={(e) => e.preventDefault()}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {!isReadOnlyCard ? (
+                <>
+                  <DropdownMenuItem
+                    disabled={checkingIn || lifecycleSaving}
+                    onSelect={(e) => {
+                      e.preventDefault();
+                      void handlePortaInSala();
+                    }}
+                  >
+                    {checkingIn ? "Porta in sala…" : "Porta in sala"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={checkingIn || lifecycleSaving}
+                    onSelect={() => {
+                      setOpenActions(false);
+                      router.push(`/dashboard/cassa/${appointment.id}`);
+                    }}
+                  >
+                    Vai in cassa
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+              {showLifecycle ? (
+                <>
+                  <DropdownMenuItem
+                    variant="danger"
+                    disabled={lifecycleSaving || checkingIn}
+                    onSelect={() => {
+                      setOpenActions(false);
+                      setLifecycleConfirm("cancelled");
+                    }}
+                  >
+                    Segna come annullato
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    variant="warn"
+                    disabled={lifecycleSaving || checkingIn}
+                    onSelect={() => {
+                      setOpenActions(false);
+                      setLifecycleConfirm("no_show");
+                    }}
+                  >
+                    Segna come non presentato
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+              <DropdownMenuItem
+                onSelect={() => {
+                  setOpenActions(false);
+                  const cid = appointment.customer_id;
+                  if (cid == null || cid === "") {
+                    toast.error("Nessun cliente collegato.");
+                    return;
+                  }
+                  router.push(
+                    buildClienteSchedeTecnicheHref(String(cid), Number(appointment.id)),
+                  );
+                }}
+              >
+                Scheda cliente
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         ) : null}
-
-        {showAppointmentActions && openActions && (
-          <div
-            className="absolute right-1 top-8 z-50 w-44 rounded-lg bg-[#1c1210] border border-white/12 shadow-xl py-0.5 overflow-hidden"
- onClick={(e) => e.stopPropagation()}
- >
- {showLifecycle && (
- <>
- <button
- type="button"
- disabled={lifecycleSaving || checkingIn}
- onClick={() => {
- setOpenActions(false);
- setLifecycleConfirm("cancelled");
-                  }}
-                  className="w-full px-2.5 py-2 text-left text-[11px] font-semibold text-red-200/90 hover:bg-white/[0.06] disabled:opacity-50"
- >
- Segna come annullato
- </button>
- <button
- type="button"
- disabled={lifecycleSaving || checkingIn}
- onClick={() => {
- setOpenActions(false);
- setLifecycleConfirm("no_show");
-                  }}
-                  className="w-full px-2.5 py-2 text-left text-[11px] font-semibold text-amber-100/90 hover:bg-white/[0.06] border-t border-white/[0.06] disabled:opacity-50"
- >
- Segna come no-show
- </button>
- </>
- )}
- {!isReadOnlyCard && (
- <>
- <button
- type="button"
-                  onClick={handlePortaInSala}
-                  disabled={checkingIn}
-                  className="w-full px-2.5 py-2 text-left text-[11px] font-semibold text-white/90 hover:bg-white/[0.06] border-t border-white/[0.06] disabled:opacity-50"
- >
- {checkingIn ? "Porta in sala…" : "Porta in sala"}
- </button>
- <button
- type="button"
-                  onClick={() => {
-                    setOpenActions(false);
-                    router.push(`/dashboard/cassa/${appointment.id}`);
-                  }}
-                  className="w-full px-2.5 py-2 text-left text-[11px] font-semibold text-white/90 hover:bg-white/[0.06] border-t border-white/[0.06]"
- >
- Vai in cassa
- </button>
- </>
- )}
- <button
- type="button"
- onClick={() => {
- setOpenActions(false);
- const cid = appointment.customer_id;
- if (cid == null || cid === "") {
- toast.error("Nessun cliente collegato.");
-                  return;
-                }
-                router.push(
-                  buildClienteSchedeTecnicheHref(String(cid), Number(appointment.id)),
-                );
-              }}
-              className="w-full px-2.5 py-2 text-left text-[11px] font-semibold text-white/90 hover:bg-white/[0.06] border-t border-white/[0.06]"
- >
- Scheda cliente
- </button>
- </div>
- )}
  </div>
 
  {showAppointmentActions ? (
@@ -848,9 +873,9 @@ function ServiceBox({
  isOpen={lifecycleConfirm === "no_show"}
  onClose={() => setLifecycleConfirm(null)}
  onConfirm={() => void applyLifecycleStatus("no_show")}
- title="Segna come no-show"
+ title="Segna come non presentato"
  description="Il cliente non si è presentato. L'appuntamento resterà tracciato come no-show."
- confirmLabel="Segna come no-show"
+ confirmLabel="Segna come non presentato"
  variant="danger"
           />
         </>
