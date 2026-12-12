@@ -51,6 +51,7 @@ import {
   formatServiceBoxCustomerName,
   formatServiceBoxCustomerTooltip,
 } from "@/lib/agenda/serviceBoxCustomerTooltip";
+import ClientTimelinePanel from "@/app/dashboard/clienti/[id]/ClientTimelinePanel";
 
 /** Altezza minima card: ~1.35 slot o 56px — leggibilità senza blocchi enormi. */
 const CARD_MIN_HEIGHT_SLOTS = 1.35;
@@ -209,6 +210,7 @@ function ServiceBox({
   const [saving, setSaving] = useState(false);
   const customerNameRef = useRef<HTMLHeadingElement | null>(null);
   const [customerTooltipOpen, setCustomerTooltipOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
   const [customerTooltipPos, setCustomerTooltipPos] = useState<{
     left: number;
     top: number;
@@ -228,6 +230,15 @@ function ServiceBox({
       if (openId !== actionsMenuId) setOpenActions(false);
     });
   }, [actionsMenuId]);
+
+  useEffect(() => {
+    if (!timelineOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTimelineOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [timelineOpen]);
 
   useEffect(() => {
     const appointmentId = Number(appointment.id);
@@ -910,6 +921,19 @@ function ServiceBox({
               >
                 Scheda cliente
               </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => {
+                  setOpenActions(false);
+                  const cid = appointment.customer_id;
+                  if (cid == null || cid === "") {
+                    toast.error("Nessun cliente collegato.");
+                    return;
+                  }
+                  setTimelineOpen(true);
+                }}
+              >
+                Storico cliente
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
@@ -950,6 +974,37 @@ function ServiceBox({
               style={{ left: customerTooltipPos.left, top: customerTooltipPos.top }}
             >
               {customerTooltip}
+            </div>,
+            document.body,
+          )
+        : null}
+      {timelineOpen &&
+      appointment.customer_id != null &&
+      appointment.customer_id !== "" &&
+      typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-[175] flex items-center justify-center bg-black/65 backdrop-blur-sm p-3 sm:p-4"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Storico cliente"
+              onClick={() => setTimelineOpen(false)}
+            >
+              <div
+                className="w-full max-w-lg max-h-[min(85vh,40rem)] overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <ClientTimelinePanel
+                  customerId={String(appointment.customer_id)}
+                  open
+                  variant="visits"
+                  hideToggle
+                  eyebrow="Storico cliente"
+                  title={customerName}
+                  className="rounded-2xl border border-white/12 bg-scz-dark p-5 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.55)]"
+                  onClose={() => setTimelineOpen(false)}
+                />
+              </div>
             </div>,
             document.body,
           )

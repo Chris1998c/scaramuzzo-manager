@@ -4,6 +4,7 @@ import {
   buildCustomerTimeline,
   type BuildCustomerTimelineOptions,
 } from "@/lib/reports/buildCustomerTimeline";
+import { buildCustomerVisitTimeline } from "@/lib/reports/buildCustomerVisitTimeline";
 import { collectTimelineCatalogIds } from "@/lib/reports/collectTimelineCatalogIds";
 
 export async function getCustomerTimeline(
@@ -17,7 +18,7 @@ export async function getCustomerTimeline(
   const cid = String(customerId ?? "").trim();
   const sid = Number(salonId);
   if (!cid || !Number.isFinite(sid)) {
-    return { entries: [], total_spent: 0 };
+    return { entries: [], total_spent: 0, days: [] as ReturnType<typeof buildCustomerVisitTimeline>["days"] };
   }
 
   const completedVisitsOnly = Boolean(options?.completedVisitsOnly);
@@ -51,29 +52,36 @@ export async function getCustomerTimeline(
     }
   }
 
-  const [{ data: appointments }, { data: sales }] = await Promise.all([
+  const [{ data: appointments }, salesRes] = await Promise.all([
     appointmentsQuery,
     supabaseAdmin
       .from("sales")
-      .select("id, total_amount, date")
+      .select("id, total_amount, date, payment_method, discount")
       .eq("customer_id", cid)
       .eq("salon_id", sid)
       .order("date", { ascending: false })
-      .limit(20),
+      .limit(40),
   ]);
 
-  const saleIds = (sales ?? []).map((s) => Number((s as { id?: unknown }).id)).filter(Boolean);
+  const sales = salesRes.data ?? [];
+
+  const saleIds = sales
+    .map((s) => Number((s as { id?: unknown }).id))
+    .filter((id) => Number.isFinite(id) && id > 0);
+
   let saleItems: Array<Record<string, unknown>> = [];
   if (saleIds.length) {
     const { data: items } = await supabaseAdmin
       .from("sale_items")
-      .select("id, sale_id, service_id, product_id, quantity, price")
+      .select(
+        "id, sale_id, service_id, product_id, quantity, price, discount, staff_id, staff:staff_id ( name )",
+      )
       .in("sale_id", saleIds);
     saleItems = (items ?? []) as Array<Record<string, unknown>>;
   }
 
   const saleDateById = new Map<number, string>();
-  for (const s of sales ?? []) {
+  for (const s of sales) {
     const id = Number((s as { id?: unknown }).id);
     const d = String((s as { date?: unknown }).date ?? "").slice(0, 10);
     if (id && d) saleDateById.set(id, d);
@@ -89,24 +97,35 @@ export async function getCustomerTimeline(
     const chunk = serviceIds.slice(i, i + chunkSize);
     const { data } = await supabaseAdmin.from("services").select("id, name").in("id", chunk);
     for (const s of data ?? []) {
-      serviceName.set(
-        String((s as { id?: unknown }).id),
-        String((s as { name?: unknown }).name ?? "Servizio"),
-      );
+      const name = String((s as { name?: unknown }).name ?? "").trim();
+      if (name) serviceName.set(String((s as { id?: unknown }).id), name);
     }
   }
   for (let i = 0; i < productIds.length; i += chunkSize) {
     const chunk = productIds.slice(i, i + chunkSize);
     const { data } = await supabaseAdmin.from("products").select("id, name").in("id", chunk);
     for (const p of data ?? []) {
-      productName.set(
-        String((p as { id?: unknown }).id),
-        String((p as { name?: unknown }).name ?? "Prodotto"),
-      );
+      const name = String((p as { name?: unknown }).name ?? "").trim();
+      if (name) productName.set(String((p as { id?: unknown }).id), name);
     }
   }
 
-  return buildCustomerTimeline(
+  function resolveLabel(it: Record<string, unknown>): string | null {
+    const sidRaw = it.service_id != null ? String(it.service_id) : null;
+    const pidRaw = it.product_id != null ? String(it.product_id) : null;
+    if (pidRaw) return productName.get(pidRaw) ?? null;
+    if (sidRaw) return serviceName.get(sidRaw) ?? null;
+    return null;
+  }
+
+  function resolveStaffName(it: Record<string, unknown>): string | null {
+    const raw = it.staff;
+    const row = Array.isArray(raw) ? raw[0] : raw;
+    const name = String((row as { name?: unknown } | null | undefined)?.name ?? "").trim();
+    return name || null;
+  }
+
+  const flat = buildCustomerTimeline(
     {
       appointments: (appointments ?? []).map((a) => {
         const header = (a as { services?: { name?: string } | null }).services?.name;
@@ -127,20 +146,14 @@ export async function getCustomerTimeline(
             (lineNames.length ? lineNames.join(", ") : null),
         };
       }),
-      sales: (sales ?? []).map((s) => ({
+      sales: sales.map((s) => ({
         id: (s as { id?: unknown }).id as number | string,
         date: (s as { date?: string }).date,
         total_amount: Number((s as { total_amount?: unknown }).total_amount ?? 0),
       })),
       saleItems: saleItems.map((it) => {
         const saleId = Number(it.sale_id);
-        const sidRaw = it.service_id != null ? String(it.service_id) : null;
-        const pidRaw = it.product_id != null ? String(it.product_id) : null;
-        const label = pidRaw
-          ? productName.get(pidRaw) ?? "Prodotto"
-          : sidRaw
-            ? serviceName.get(sidRaw) ?? "Servizio"
-            : "Voce";
+        const label = resolveLabel(it);
         return {
           id: it.id as number | string,
           sale_id: it.sale_id as number | string,
@@ -149,7 +162,8 @@ export async function getCustomerTimeline(
           quantity: Number(it.quantity ?? 1),
           price: Number(it.price ?? 0),
           sale_date: saleDateById.get(saleId) ?? null,
-          label,
+          // Cassa flat list: mantieni fallback etichetta generica
+          label: label ?? (it.product_id != null ? "Prodotto" : "Servizio"),
         };
       }),
     },
@@ -158,4 +172,45 @@ export async function getCustomerTimeline(
       excludeAppointmentId: options?.excludeAppointmentId,
     },
   );
+
+  // Visite/conti: solo vendite già in DB e collegate al cliente (incluso eventuale
+  // storico Go!WEB/Boss già importato). Niente fetch esterni.
+  const visits = buildCustomerVisitTimeline({
+    sales: sales.map((s) => ({
+      id: (s as { id?: unknown }).id as number | string,
+      date: (s as { date?: string }).date,
+      total_amount:
+        (s as { total_amount?: unknown }).total_amount == null
+          ? null
+          : Number((s as { total_amount?: unknown }).total_amount),
+      payment_method: (s as { payment_method?: string | null }).payment_method ?? null,
+      discount:
+        (s as { discount?: unknown }).discount == null
+          ? null
+          : Number((s as { discount?: unknown }).discount),
+      cash_amount: (s as { cash_amount?: unknown }).cash_amount as number | null | undefined,
+      card_amount: (s as { card_amount?: unknown }).card_amount as number | null | undefined,
+    })),
+    saleItems: saleItems.map((it) => ({
+      id: it.id as number | string,
+      sale_id: it.sale_id as number | string,
+      service_id: it.service_id as string | null,
+      product_id: it.product_id as string | null,
+      quantity:
+        it.quantity == null || it.quantity === ""
+          ? null
+          : Number(it.quantity),
+      price: it.price == null || it.price === "" ? null : Number(it.price),
+      discount: it.discount == null || it.discount === "" ? null : Number(it.discount),
+      label: resolveLabel(it),
+      staff_name: resolveStaffName(it),
+    })),
+    limit: 40,
+  });
+
+  return {
+    ...flat,
+    // total_spent dalle vendite (stesso del flat)
+    days: visits.days,
+  };
 }
