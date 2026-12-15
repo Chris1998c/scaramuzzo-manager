@@ -14,6 +14,9 @@ type Reply = {
   associationStatus: string;
   salonId: number | null;
   appointmentId: number | null;
+  customerId?: string | null;
+  customerFullName?: string | null;
+  displayLine: string;
   readAt: string | null;
   alertDismissedAt: string | null;
   needsAssociation: boolean;
@@ -30,6 +33,15 @@ function formatReceivedAt(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+function replyDisplayLine(r: Reply): string {
+  if (r.displayLine?.trim()) return r.displayLine;
+  // Fallback se API vecchia senza displayLine
+  if (r.customerFullName?.trim()) {
+    return `${r.customerFullName.trim()} · “${r.bodyText.trim() || "—"}”`;
+  }
+  return `Numero non associato · ${r.fromPhone.trim() || "—"}`;
 }
 
 export default function AgendaWhatsAppReplies() {
@@ -129,8 +141,13 @@ export default function AgendaWhatsAppReplies() {
               {latestAlert.needsAssociation ? " · Da associare" : ""}
             </p>
             <p className="text-xs text-[#f3d8b6]/95 truncate">
-              «{latestAlert.bodyText}»
+              {replyDisplayLine(latestAlert)}
             </p>
+            {!latestAlert.customerFullName && latestAlert.bodyText.trim() ? (
+              <p className="text-xs text-[#f3d8b6]/75 truncate">
+                «{latestAlert.bodyText}»
+              </p>
+            ) : null}
             <button
               type="button"
               onClick={() => {
@@ -195,8 +212,13 @@ export default function AgendaWhatsAppReplies() {
                     ) : null}
                   </div>
                   <p className="text-xs text-[#f3d8b6]/95 whitespace-pre-wrap break-words">
-                    {r.bodyText}
+                    {replyDisplayLine(r)}
                   </p>
+                  {!r.customerFullName && r.bodyText.trim() ? (
+                    <p className="text-xs text-[#f3d8b6]/75 whitespace-pre-wrap break-words">
+                      «{r.bodyText}»
+                    </p>
+                  ) : null}
                   <div className="flex flex-wrap items-center gap-2">
                     {r.appointmentLink ? (
                       <Link
