@@ -62,6 +62,12 @@ export type BridgeHeartbeatInput = {
   last_local_job?: Record<string, unknown> | null;
   journal_path?: string | null;
   last_error?: string | null;
+  epson?: {
+    ok?: boolean;
+    fiscal_period?: string | null;
+    rt_no_working_period?: number | null;
+    reachable?: boolean;
+  } | null;
 };
 
 /** Normalizza payload bridge → JSON sicuro per last_health. */
@@ -109,6 +115,22 @@ export function normalizeAndSanitizeHeartbeatPayload(
     last_local_job: raw.last_local_job ?? null,
     journal_path: raw.journal_path ?? null,
     last_error: raw.last_error ?? null,
+    epson:
+      raw.epson && typeof raw.epson === "object"
+        ? {
+            ok: raw.epson.ok === true,
+            fiscal_period:
+              raw.epson.fiscal_period != null
+                ? String(raw.epson.fiscal_period)
+                : null,
+            rt_no_working_period:
+              raw.epson.rt_no_working_period === 0 ||
+              raw.epson.rt_no_working_period === 1
+                ? raw.epson.rt_no_working_period
+                : null,
+            reachable: raw.epson.reachable === true,
+          }
+        : null,
     received_at: new Date().toISOString(),
   };
 

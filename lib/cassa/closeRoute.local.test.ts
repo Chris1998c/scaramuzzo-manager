@@ -28,6 +28,18 @@ vi.mock("@/lib/printBridgeHealth", () => ({
   })),
 }));
 
+vi.mock("@/lib/fiscal/probeEpsonFiscalPeriod", () => ({
+  probeEpsonFiscalPeriodViaBridge: vi.fn(async () => ({
+    kind: "active",
+    message: "",
+    fiscal_period: "active",
+    rt_no_working_period: 0,
+    source: "epson_status",
+  })),
+  epsonPeriodBlocksFiscalPrint: (probe: { kind: string }) =>
+    probe.kind === "inactive",
+}));
+
 type SeedIds = {
   salonId: number;
   staffId: number;

@@ -3,6 +3,14 @@ import { NextResponse } from "next/server";
 import { createServerSupabase } from "@/lib/supabaseServer";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { checkPrintBridgeReachable } from "@/lib/printBridgeHealth";
+import {
+  epsonFiscalPeriodInactiveResponse,
+  EPSON_STATUS_UNVERIFIABLE_MESSAGE,
+} from "@/lib/fiscal/epsonFiscalPeriod";
+import {
+  epsonPeriodBlocksFiscalPrint,
+  probeEpsonFiscalPeriodViaBridge,
+} from "@/lib/fiscal/probeEpsonFiscalPeriod";
 import { getUserAccess } from "@/lib/getUserAccess";
 import { mapCassaStockRpcError } from "@/lib/cassa/cassaStockError";
 import { appointmentCheckoutIdempotencyKey } from "@/lib/cassa/appointmentCheckoutIdempotency";
@@ -622,7 +630,27 @@ export async function POST(req: Request) {
 
     const bridge = await checkPrintBridgeReachable();
     const printBridgeReachable = bridge.ok;
-    const printBridgeWarning = bridge.ok ? undefined : bridge.error;
+    let printBridgeWarning = bridge.ok ? undefined : bridge.error;
+
+    // Stampante attiva: verifica periodo fiscale Epson prima di qualsiasi incasso/job.
+    // Nessuna Z automatica — se inattivo guida alla chiusura sull’Epson (anche Boss).
+    let epsonFiscalPeriod: "active" | "inactive" | "unverifiable" | "skipped" =
+      "skipped";
+    if (printerEnabled) {
+      // Gate Epson solo Roma (salon_id=1); altre sedi invariate.
+      const epsonProbe = await probeEpsonFiscalPeriodViaBridge(salonId);
+      epsonFiscalPeriod = epsonProbe.kind;
+      if (epsonPeriodBlocksFiscalPrint(epsonProbe)) {
+        return NextResponse.json(epsonFiscalPeriodInactiveResponse(epsonProbe), {
+          status: 409,
+        });
+      }
+      if (epsonProbe.kind === "unverifiable") {
+        printBridgeWarning = printBridgeWarning
+          ? `${printBridgeWarning}; ${EPSON_STATUS_UNVERIFIABLE_MESSAGE}`
+          : EPSON_STATUS_UNVERIFIABLE_MESSAGE;
+      }
+    }
 
     const { data: profile, error: profErr } = await supabaseAdmin.rpc(
       "get_fiscal_profile",
@@ -1001,11 +1029,17 @@ export async function POST(req: Request) {
       sale_id: saleId,
       fiscal_print_job_id: fiscalPrintJobId ?? undefined,
       printer_enabled: printerEnabled,
+      ...(printerEnabled && epsonFiscalPeriod !== "skipped"
+        ? { epson_fiscal_period: epsonFiscalPeriod }
+        : {}),
       ...(fiscalEnabled
         ? {
             print_bridge_reachable: printBridgeReachable,
             ...(printBridgeWarning
-              ? { print_bridge_warning: printBridgeWarning }
+              ? {
+                  print_bridge_warning: printBridgeWarning,
+                  warning: printBridgeWarning,
+                }
               : {}),
           }
         : {}),

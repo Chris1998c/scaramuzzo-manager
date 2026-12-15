@@ -204,6 +204,12 @@ export default function FiscalDocumentCard({
        payment_label?: string;
      };
      if (!res.ok || !data.ok) {
+       const code = (data as { code?: string }).code;
+       if (code === "epson_fiscal_period_inactive") {
+         throw new Error(
+           data.error ?? "Prima esegui la chiusura fiscale",
+         );
+       }
        throw new Error(data.error ?? "Errore emissione scontrino");
      }
      toast.success(

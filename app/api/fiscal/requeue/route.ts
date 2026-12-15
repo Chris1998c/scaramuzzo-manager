@@ -8,6 +8,11 @@ import {
   requireFiscalJobActor,
 } from "@/lib/fiscal/fiscalJobActionAuth";
 import { validateRequeueFiscalJob } from "@/lib/fiscal/validateFiscalJobRequeue";
+import { epsonFiscalPeriodInactiveResponse } from "@/lib/fiscal/epsonFiscalPeriod";
+import {
+  epsonPeriodBlocksFiscalPrint,
+  probeEpsonFiscalPeriodViaBridge,
+} from "@/lib/fiscal/probeEpsonFiscalPeriod";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -75,6 +80,16 @@ export async function POST(req: Request) {
         { error: requeueGate.message },
         { status: requeueGate.status },
       );
+    }
+
+    // Non reinviamo se Epson è in periodo inattivo (nessuna Z automatica). Solo Roma.
+    if (job.kind !== "z_report") {
+      const epsonProbe = await probeEpsonFiscalPeriodViaBridge(job.salon_id);
+      if (epsonPeriodBlocksFiscalPrint(epsonProbe)) {
+        return NextResponse.json(epsonFiscalPeriodInactiveResponse(epsonProbe), {
+          status: 409,
+        });
+      }
     }
 
     const { data, error } = await supabaseAdmin.rpc("requeue_fiscal_print_job", {

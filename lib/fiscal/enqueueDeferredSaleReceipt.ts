@@ -8,6 +8,14 @@ import { buildDeferredSaleReceiptPayload } from "@/lib/fiscal/buildDeferredSaleR
 import { validateRequeueFiscalJob } from "@/lib/fiscal/validateFiscalJobRequeue";
 import { fetchFiscalPrintJobById } from "@/lib/fiscal/fetchFiscalPrintJobById";
 import { getFiscalDocumentBySaleId } from "@/lib/fiscal/getFiscalDocumentBySaleId";
+import {
+  EPSON_FISCAL_PERIOD_INACTIVE_CODE,
+  EPSON_FISCAL_PERIOD_INACTIVE_MESSAGE,
+} from "@/lib/fiscal/epsonFiscalPeriod";
+import {
+  epsonPeriodBlocksFiscalPrint,
+  probeEpsonFiscalPeriodViaBridge,
+} from "@/lib/fiscal/probeEpsonFiscalPeriod";
 
 export type EnqueueDeferredSaleReceiptResult =
   | {
@@ -16,7 +24,30 @@ export type EnqueueDeferredSaleReceiptResult =
       job_id: number;
       payment_label: string;
     }
-  | { ok: false; status: number; error: string };
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      code?: typeof EPSON_FISCAL_PERIOD_INACTIVE_CODE;
+    };
+
+async function assertEpsonPeriodAllowsEmit(
+  salonId: number,
+): Promise<
+  | { ok: true }
+  | { ok: false; status: number; error: string; code: typeof EPSON_FISCAL_PERIOD_INACTIVE_CODE }
+> {
+  const probe = await probeEpsonFiscalPeriodViaBridge(salonId);
+  if (epsonPeriodBlocksFiscalPrint(probe)) {
+    return {
+      ok: false,
+      status: 409,
+      error: EPSON_FISCAL_PERIOD_INACTIVE_MESSAGE,
+      code: EPSON_FISCAL_PERIOD_INACTIVE_CODE,
+    };
+  }
+  return { ok: true };
+}
 
 type SaleRow = {
   id: number;
@@ -107,6 +138,9 @@ export async function enqueueDeferredSaleReceipt(args: {
   });
 
   if (eligibility.action === "retry" && eligibility.can_retry) {
+    const epsonGate = await assertEpsonPeriodAllowsEmit(salonId);
+    if (!epsonGate.ok) return epsonGate;
+
     const job = await fetchFiscalPrintJobById(eligibility.retry_job_id);
     if (!job) {
       return { ok: false, status: 404, error: "Job fiscale non trovato" };
@@ -210,6 +244,9 @@ export async function enqueueDeferredSaleReceipt(args: {
       printer_serial: String(fiscalProfile.printer_serial ?? ""),
     },
   });
+
+  const epsonGate = await assertEpsonPeriodAllowsEmit(salonId);
+  if (!epsonGate.ok) return epsonGate;
 
   const bridge = await checkPrintBridgeReachable();
   const nextFiscalStatus = bridge.ok ? "queued" : "pending";

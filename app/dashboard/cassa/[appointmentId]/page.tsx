@@ -16,6 +16,11 @@ import {
   CASSA_STOCK_INSUFFICIENT_CODE,
   formatCassaStockInsufficientMessage,
 } from "@/lib/cassa/cassaStockError";
+import {
+  EPSON_FISCAL_PERIOD_INACTIVE_CODE,
+  EPSON_FISCAL_PERIOD_INACTIVE_MESSAGE,
+  EPSON_STATUS_UNVERIFIABLE_MESSAGE,
+} from "@/lib/fiscal/epsonFiscalPeriod";
 import { cassaCloseSuccessToast } from "@/lib/cassa/cassaCloseSuccessToast";
 import { toast } from "sonner";
 import FiscalDocumentCard from "@/components/cassa/FiscalDocumentCard";
@@ -157,6 +162,12 @@ export default function CassaPage() {
 
   /** Allineato a cash_sessions.printer_enabled: se true richiede Print Bridge + job fiscale */
   const [printerEnabled, setPrinterEnabled] = useState(true);
+  /** Stato periodo fiscale Epson (Print Bridge); null = non ancora verificato. */
+  const [epsonPeriod, setEpsonPeriod] = useState<{
+    kind: "active" | "inactive" | "unverifiable";
+    message: string | null;
+    checking: boolean;
+  } | null>(null);
 
   itemsRef.current = items;
   paymentMethodRef.current = paymentMethod;
@@ -340,6 +351,56 @@ export default function CassaPage() {
       });
     } finally {
       setCassaLoading(false);
+    }
+  }
+
+  async function refreshEpsonPeriodStatus(opts?: { toastOnActive?: boolean }) {
+    setEpsonPeriod((prev) => ({
+      kind: prev?.kind ?? "unverifiable",
+      message: prev?.message ?? null,
+      checking: true,
+    }));
+    try {
+      const sid = Number(appointment?.salon_id);
+      const q =
+        Number.isFinite(sid) && sid > 0
+          ? `?salon_id=${encodeURIComponent(String(sid))}`
+          : "";
+      const res = await fetch(`/api/print-bridge/epson-status${q}`, {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      const data = (await res.json()) as {
+        kind?: "active" | "inactive" | "unverifiable";
+        message?: string | null;
+        error?: string;
+      };
+      if (!res.ok && !data.kind) {
+        setEpsonPeriod({
+          kind: "unverifiable",
+          message: EPSON_STATUS_UNVERIFIABLE_MESSAGE,
+          checking: false,
+        });
+        return;
+      }
+      const kind = data.kind ?? "unverifiable";
+      const message =
+        kind === "inactive"
+          ? EPSON_FISCAL_PERIOD_INACTIVE_MESSAGE
+          : kind === "unverifiable"
+            ? EPSON_STATUS_UNVERIFIABLE_MESSAGE
+            : null;
+      setEpsonPeriod({ kind, message, checking: false });
+      if (kind === "active" && opts?.toastOnActive) {
+        toast.success("Stampante pronta: puoi chiudere il conto");
+      }
+    } catch {
+      setEpsonPeriod({
+        kind: "unverifiable",
+        message: EPSON_STATUS_UNVERIFIABLE_MESSAGE,
+        checking: false,
+      });
     }
   }
 
@@ -749,6 +810,14 @@ useEffect(() => {
     if (typeof pe === "boolean") setPrinterEnabled(pe);
   }, [cassa?.session?.printer_enabled]);
 
+  useEffect(() => {
+    if (!cassa?.is_open || !printerEnabled) {
+      setEpsonPeriod(null);
+      return;
+    }
+    void refreshEpsonPeriodStatus();
+  }, [cassa?.is_open, printerEnabled]);
+
   // Persisti bozza a ogni modifica (debounce); flush immediato su pagehide/Agenda.
   useEffect(() => {
     if (!cartHydratedRef.current || saleLockedRef.current) return;
@@ -1026,7 +1095,8 @@ useEffect(() => {
     Boolean(appointment?.id) &&
     Boolean(appointment?.salon_id) &&
     cassa?.is_open === true &&
-    stockValidation.ok;
+    stockValidation.ok &&
+    !(printerEnabled && epsonPeriod?.kind === "inactive");
 
   const closeBlockReason = useMemo(() => {
     if (stockValidation.ok) return null;
@@ -1121,6 +1191,16 @@ useEffect(() => {
             }),
             { duration: 10_000 }
           );
+          setClosing(false);
+          return;
+        }
+        if (data?.code === EPSON_FISCAL_PERIOD_INACTIVE_CODE) {
+          setEpsonPeriod({
+            kind: "inactive",
+            message: EPSON_FISCAL_PERIOD_INACTIVE_MESSAGE,
+            checking: false,
+          });
+          toast.error(EPSON_FISCAL_PERIOD_INACTIVE_MESSAGE, { duration: 12_000 });
           setClosing(false);
           return;
         }
@@ -1532,6 +1612,39 @@ useEffect(() => {
             Number.isFinite(appointmentId) ? appointmentId : null
           }
         />
+      ) : null}
+
+      {printerEnabled && epsonPeriod?.kind === "inactive" ? (
+        <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-3 md:px-4 space-y-2">
+          <p className="text-sm font-semibold text-amber-100">
+            {EPSON_FISCAL_PERIOD_INACTIVE_MESSAGE}
+          </p>
+          <p className="text-xs text-amber-100/75">
+            Esegui la chiusura fiscale sull’Epson (anche da Boss). Il conto resta
+            salvato in bozza: nessuna Z automatica dal gestionale.
+          </p>
+          <button
+            type="button"
+            disabled={epsonPeriod.checking}
+            onClick={() => void refreshEpsonPeriodStatus({ toastOnActive: true })}
+            className="h-9 px-3 rounded-lg border border-amber-300/40 text-sm font-medium text-amber-50 hover:bg-amber-400/10 disabled:opacity-50"
+          >
+            {epsonPeriod.checking ? "Verifica…" : "Ricontrolla stampante"}
+          </button>
+        </div>
+      ) : null}
+      {printerEnabled && epsonPeriod?.kind === "unverifiable" ? (
+        <div className="rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2.5 md:px-4 flex flex-wrap items-center gap-3">
+          <p className="text-sm text-white/65">{EPSON_STATUS_UNVERIFIABLE_MESSAGE}</p>
+          <button
+            type="button"
+            disabled={epsonPeriod.checking}
+            onClick={() => void refreshEpsonPeriodStatus()}
+            className="h-8 px-3 rounded-lg border border-white/15 text-xs text-white/70 hover:bg-white/[0.06] disabled:opacity-50 sm:ml-auto"
+          >
+            {epsonPeriod.checking ? "Verifica…" : "Ricontrolla stampante"}
+          </button>
+        </div>
       ) : null}
 
       {/* Stato cassa + stampante */}
