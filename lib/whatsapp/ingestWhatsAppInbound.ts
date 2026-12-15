@@ -30,9 +30,11 @@ function isUniqueViolation(err: { code?: string; message?: string } | null): boo
   return m.includes("duplicate") || m.includes("unique constraint");
 }
 
-/** Finestra candidati: reminder inviato di recente + appuntamento ancora vicino. */
-const LOOKBACK_MS = 72 * 60 * 60 * 1000;
-const LOOKAHEAD_MS = 72 * 60 * 60 * 1000;
+/** Finestra candidati: reminder inviato di recente; appuntamento ancora rilevante. */
+const REMINDER_SENT_LOOKBACK_MS = 72 * 60 * 60 * 1000;
+/** Passato recente (no-show / ritardi) + futuro fino a ~una settimana (reminder ~24h prima). */
+const APPOINTMENT_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+const APPOINTMENT_LOOKAHEAD_MS = 7 * 24 * 60 * 60 * 1000;
 
 async function loadSalonIdsForPhoneNumberId(
   supabase: SupabaseClient,
@@ -64,7 +66,7 @@ async function loadReminderCandidates(
 ): Promise<InboundReminderCandidate[]> {
   if (salonIds.length === 0) return [];
 
-  const sinceIso = new Date(now.getTime() - LOOKBACK_MS).toISOString();
+  const sinceIso = new Date(now.getTime() - REMINDER_SENT_LOOKBACK_MS).toISOString();
 
   const { data, error } = await supabase
     .from("appointment_whatsapp_reminders")
@@ -114,8 +116,8 @@ async function loadReminderCandidates(
 
     const startMs = new Date(String(appt.start_time ?? "")).getTime();
     if (!Number.isFinite(startMs)) continue;
-    if (startMs < now.getTime() - LOOKBACK_MS) continue;
-    if (startMs > now.getTime() + LOOKAHEAD_MS) continue;
+    if (startMs < now.getTime() - APPOINTMENT_LOOKBACK_MS) continue;
+    if (startMs > now.getTime() + APPOINTMENT_LOOKAHEAD_MS) continue;
 
     out.push({
       reminderId: Number(row.id),
