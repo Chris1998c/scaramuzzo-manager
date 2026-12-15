@@ -1,4 +1,5 @@
-// GET/POST /api/webhooks/whatsapp — Meta WhatsApp Cloud API webhook (esiti consegna).
+// GET/POST /api/webhooks/whatsapp — Meta WhatsApp Cloud API webhook
+// (esiti consegna + messaggi inbound sul numero promemoria).
 // Fuori dal matcher di middleware.ts (nessuna sessione richiesta).
 // Autenticazione POST: sola firma X-Hub-Signature-256 + WHATSAPP_APP_SECRET.
 import { NextResponse } from "next/server";
@@ -7,6 +8,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import {
   applyWhatsAppDeliveryStatus,
 } from "@/lib/integrations/appointmentReminderProcessor";
+import { ingestWhatsAppInboundFromPayload } from "@/lib/whatsapp/ingestWhatsAppInbound";
 import { parseWhatsAppStatusEvents } from "@/lib/whatsapp/whatsappDeliveryStatus";
 import {
   verifyWhatsAppWebhookChallenge,
@@ -78,6 +80,8 @@ export async function POST(req: Request) {
     else if (r.reason === "unknown_message") unknown += 1;
   }
 
+  const inbound = await ingestWhatsAppInboundFromPayload(supabaseAdmin, payload);
+
   // Meta richiede 200 rapido; dettagli solo in log.
   console.info("[whatsapp-webhook] processed", {
     events: events.length,
@@ -85,6 +89,7 @@ export async function POST(req: Request) {
     duplicates,
     stale,
     unknown,
+    inbound,
   });
 
   return NextResponse.json({ ok: true });

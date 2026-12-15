@@ -4,37 +4,17 @@ import "server-only";
 
 import { classifyWhatsAppGraphFailure } from "@/lib/whatsapp/appointmentReminderRetryPolicy";
 
+import {
+  maskWhatsAppToDigits,
+  normalizePhoneForWhatsAppTo,
+} from "@/lib/whatsapp/normalizeWhatsAppPhone";
+
+export {
+  maskWhatsAppToDigits,
+  normalizePhoneForWhatsAppTo,
+} from "@/lib/whatsapp/normalizeWhatsAppPhone";
+
 const GRAPH_VERSION = process.env.WHATSAPP_GRAPH_API_VERSION?.trim() || "v21.0";
-
-/**
- * Destinatario Meta Graph: solo cifre, prefisso paese IT (39) senza +.
- * Es. 3895817411 → 393895817411; +393895817411 → 393895817411.
- */
-export function normalizePhoneForWhatsAppTo(phoneRaw: string): string | null {
-  let d = phoneRaw.replace(/\D/g, "");
-  if (!d) return null;
-  if (d.startsWith("00")) d = d.slice(2);
-  if (d.startsWith("0") && d.length >= 10) d = d.slice(1);
-
-  if (d.startsWith("39") && d.length >= 11) {
-    return d.length <= 15 ? d : null;
-  }
-
-  if (/^3\d{8,}$/.test(d)) {
-    const international = `39${d}`;
-    return international.length <= 15 ? international : null;
-  }
-
-  if (d.length >= 8 && d.length <= 15) return d;
-  return null;
-}
-
-/** Mascheramento per log (mai OTP/token). */
-export function maskWhatsAppToDigits(toDigits: string): string {
-  const d = toDigits.replace(/\D/g, "");
-  if (d.length <= 4) return "****";
-  return `${d.slice(0, 2)}***${d.slice(-3)}`;
-}
 
 export type WhatsAppGraphErrorDetails = {
   message: string;

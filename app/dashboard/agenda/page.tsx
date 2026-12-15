@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Users } from "lucide-react";
 
 import AgendaGrid from "@/components/agenda/AgendaGrid";
+import AgendaWhatsAppReplies from "@/components/agenda/AgendaWhatsAppReplies";
 import { useActiveSalon } from "@/app/providers/ActiveSalonProvider";
 
 function toYmd(d: Date) {
@@ -55,6 +56,8 @@ function AgendaPageInner() {
           In sala
         </button>
       </div>
+
+      <AgendaWhatsAppReplies />
 
       <div className="flex-1 min-h-0 rounded-lg border border-white/10 bg-scz-darker/50 overflow-hidden">
         <AgendaGrid
