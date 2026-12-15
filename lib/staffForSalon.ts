@@ -6,6 +6,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  * - Plus legacy staff with public.staff.salon_id = salonId and no staff_salons rows at all
  *
  * If staff_salons is unavailable (migration/RLS), falls back to staff.salon_id only.
+ *
+ * Client UI (Agenda/Cassa): usare `fetchActiveStaffListForSalon` → `/api/staff`
+ * (service role + authz sede). La RLS su `staff` filtra per sede primaria, quindi
+ * un client JWT Reception non vede collaboratori multi-sede collegati solo via
+ * staff_salons.
  */
 export async function fetchActiveStaffIdsForSalon(
   supabase: SupabaseClient,
@@ -112,4 +117,35 @@ export async function fetchActiveStaffForSalon(
 
   if (error) throw error;
   return (data ?? []) as unknown as Record<string, unknown>[];
+}
+
+export type ActiveStaffListRow = { id: number; name: string };
+
+/**
+ * Lista operativa id+name per Agenda/Cassa (client).
+ * Auth cookie → GET /api/staff (verifica sede, service role, campi minimi).
+ */
+export async function fetchActiveStaffListForSalon(
+  salonId: number,
+): Promise<ActiveStaffListRow[]> {
+  if (!Number.isFinite(salonId) || salonId <= 0) return [];
+
+  const res = await fetch(`/api/staff?salonId=${encodeURIComponent(String(salonId))}`, {
+    method: "GET",
+    credentials: "same-origin",
+    headers: { Accept: "application/json" },
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error || `Staff list HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as { staff?: ActiveStaffListRow[] };
+  const rows = Array.isArray(json.staff) ? json.staff : [];
+  return rows
+    .map((r) => ({
+      id: Number(r.id),
+      name: String(r.name ?? "").trim(),
+    }))
+    .filter((r) => Number.isInteger(r.id) && r.id > 0)
+    .map((r) => ({ id: r.id, name: r.name || `Staff #${r.id}` }));
 }

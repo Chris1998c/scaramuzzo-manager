@@ -45,7 +45,7 @@ import {
   fetchCassaCheckoutDraft,
   putCassaCheckoutDraft,
 } from "@/lib/cassa/cassaCheckoutDraftRemote";
-import { fetchActiveStaffForSalon } from "@/lib/staffForSalon";
+import { fetchActiveStaffListForSalon } from "@/lib/staffForSalon";
 import ClientTimelinePanel from "@/app/dashboard/clienti/[id]/ClientTimelinePanel";
 
 /* =======================
@@ -648,11 +648,11 @@ useEffect(() => {
           })
         : Promise.resolve([] as CashCatalogProduct[]),
       Number.isFinite(salonId) && salonId > 0
-        ? fetchActiveStaffForSalon(supabase, salonId, "id, name").catch((e) => {
-            console.error("fetchActiveStaffForSalon", e);
-            return [] as Record<string, unknown>[];
+        ? fetchActiveStaffListForSalon(salonId).catch((e) => {
+            console.error("fetchActiveStaffListForSalon", e);
+            return [] as { id: number; name: string }[];
           })
-        : Promise.resolve([] as Record<string, unknown>[]),
+        : Promise.resolve([] as { id: number; name: string }[]),
     ]);
 
     if (cancelled) return;
@@ -702,7 +702,7 @@ useEffect(() => {
     setProducts(cashProducts);
     setStaffOptions(
       staffRows
-        .map((r: Record<string, unknown>) => ({
+        .map((r) => ({
           id: Number(r.id),
           name: String(r.name ?? `Staff #${r.id}`),
         }))

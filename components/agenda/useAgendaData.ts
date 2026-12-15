@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { fetchActiveStaffForSalon } from "@/lib/staffForSalon";
+import { fetchActiveStaffListForSalon } from "@/lib/staffForSalon";
 import {
   fetchOperationalCalendarRange,
   fetchOperationalCalendarSnapshot,
@@ -83,19 +83,16 @@ export function useAgendaData({
     [currentDate],
   );
 
-  const loadStaff = useCallback(
-    async (salonId: number) => {
-      try {
-        const rows = await fetchActiveStaffForSalon(supabase, salonId, "*");
-        setStaff((rows as { id: number; name: string }[]) ?? []);
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        console.error("Errore caricamento staff:", msg || error);
-        setStaff([]);
-      }
-    },
-    [supabase],
-  );
+  const loadStaff = useCallback(async (salonId: number) => {
+    try {
+      const rows = await fetchActiveStaffListForSalon(salonId);
+      setStaff(rows);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error("Errore caricamento staff:", msg || error);
+      setStaff([]);
+    }
+  }, []);
 
   const loadAppointments = useCallback(
     async (salonId: number, options?: { silent?: boolean }) => {

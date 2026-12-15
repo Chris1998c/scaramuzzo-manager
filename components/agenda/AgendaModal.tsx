@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabaseClient";
-import { fetchActiveStaffForSalon } from "@/lib/staffForSalon";
+import { fetchActiveStaffListForSalon } from "@/lib/staffForSalon";
 import { fetchOperationalCalendarSnapshot } from "@/lib/salonOperationalCalendar";
 import {
   canSubmitNewBookingOnOperationalDay,
@@ -182,12 +182,12 @@ useEffect(() => {
     try {
       const salonId = Number(activeSalonId);
       const [rows, scheduleMap, opSnap] = await Promise.all([
-        fetchActiveStaffForSalon(supabase, salonId, "id, name"),
+        fetchActiveStaffListForSalon(salonId),
         fetchStaffScheduleForSalon(supabase, salonId),
         fetchOperationalCalendarSnapshot(supabase, salonId, currentDate),
       ]);
       setStaffListAll(
-        (rows as { id: number; name: string }[]).map((r) => ({
+        rows.map((r) => ({
           id: Number(r.id),
           name: String(r.name ?? ""),
         })),

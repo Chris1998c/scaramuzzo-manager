@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { createClient } from "@/lib/supabaseClient";
-import { fetchActiveStaffForSalon } from "@/lib/staffForSalon";
+import { fetchActiveStaffListForSalon } from "@/lib/staffForSalon";
 import { fetchOperationalCalendarSnapshot } from "@/lib/salonOperationalCalendar";
 import {
   filterStaffForOperationalAgendaModal,
@@ -244,12 +244,12 @@ export default function EditAppointmentModal({
       const salonId = Number(activeSalonId);
       const [svcRows, rows, scheduleMap, opSnap] = await Promise.all([
         fetchAgendaServices(supabase, salonId),
-        fetchActiveStaffForSalon(supabase, salonId, "id, name"),
+        fetchActiveStaffListForSalon(salonId),
         fetchStaffScheduleForSalon(supabase, salonId),
         fetchOperationalCalendarSnapshot(supabase, salonId, day),
       ]);
       setServices(svcRows ?? []);
-      setStaffAll((rows as EditStaffRow[]) ?? []);
+      setStaffAll(rows as EditStaffRow[]);
       setStaffScheduleMap(scheduleMap);
       setOperationalSnapshot(opSnap);
     } catch (error) {
