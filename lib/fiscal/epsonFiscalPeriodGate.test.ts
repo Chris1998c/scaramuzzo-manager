@@ -69,8 +69,8 @@ describe("epson fiscal period gate (simulated bridge)", () => {
     });
     expect(res.ok).toBe(false);
     expect(res.status).toBe(409);
-    expect(res.body.code).toBe(EPSON_FISCAL_PERIOD_INACTIVE_CODE);
-    expect(res.body.error).toBe(EPSON_FISCAL_PERIOD_INACTIVE_MESSAGE);
+    expect(res.body?.code).toBe(EPSON_FISCAL_PERIOD_INACTIVE_CODE);
+    expect(res.body?.error).toBe(EPSON_FISCAL_PERIOD_INACTIVE_MESSAGE);
     expect(sales).toHaveLength(0);
     expect(jobs).toHaveLength(0);
     expect(res.draftIntact).toBe(true);
